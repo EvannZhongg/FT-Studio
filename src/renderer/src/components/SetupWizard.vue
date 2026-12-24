@@ -823,16 +823,19 @@ const confirmPermanentRename = async () => {
 
 const onModeChange = (binding) => { if (binding.mode === 'SINGLE') binding.secondaryDeviceId = '' }
 const finishSetup = async () => {
-  if (!selectedStageToRun.value || !selectedGroupToRun.value || isConnecting.value) return
+  const targetStageId = selectedStageToRun.value?.id
+  if (!targetStageId || !selectedGroupToRun.value || isConnecting.value) return
   setupError.value = ''
   try {
+    await loadStageDrafts(targetStageId)
+    if (!selectedStageToRun.value || !selectedGroupToRun.value) return
     selectedGroupToRun.value.referees = JSON.parse(JSON.stringify(bindings.value))
     if (canEditStageStructure.value) {
-      const updated = await store.updateStage(selectedStageToRun.value.id, toStageInput(selectedStageToRun.value))
+      const updated = await store.updateStage(targetStageId, toStageInput(selectedStageToRun.value))
       const index = stageDrafts.value.findIndex(stage => stage.id === updated.id)
       if (index >= 0) stageDrafts.value.splice(index, 1, toStageDraft(updated, form.mode))
     }
-    store.selectStage(selectedStageToRun.value.id, selectedAttemptToRun.value)
+    store.selectStage(targetStageId, selectedAttemptToRun.value)
     const groupName = selectedGroupToRun.value.name
     const contestantName = selectedGroupToRun.value.players?.[0] || ''
     isConnecting.value = true
@@ -858,7 +861,16 @@ const finishSetup = async () => {
 const getRefStatus = (index, role) => { const r = matchStore.referees[index]; if (!r || !r.status) return 'waiting'; return r.status[role] }
 const checkAllConnected = () => { for (const b of bindings.value) { const status = matchStore.referees[b.index]?.status; if (!status) return false; if (b.primaryDeviceId && status.pri !== 'connected') return false; if (b.mode === 'DUAL' && b.secondaryDeviceId && status.sec !== 'connected') return false } return true }
 const checkAnyError = () => { for (const b of bindings.value) { const status = matchStore.referees[b.index]?.status; if (status && (status.pri === 'error' || status.sec === 'error')) return true } return false }
-const cancelConnect = () => { clearInterval(connectTimer); isConnecting.value = false; matchStore.stopMatch() }
+const cancelConnect = async () => {
+  clearInterval(connectTimer)
+  isConnecting.value = false
+  await matchStore.stopMatch()
+  try {
+    await loadStageDrafts(selectedStageIdToRun.value)
+  } catch (error) {
+    console.error('Reload stages after cancel failed', error)
+  }
+}
 const confirmForceEnter = async () => { clearInterval(connectTimer); await matchStore.resetAll(); isConnecting.value = false; emit('finished') }
 </script>
 
