@@ -4,6 +4,7 @@ import type { MediaBinding, ParsedMediaUrl } from '../../../shared/media/media-c
 import { resolveStageContestant } from '../sqlite/competition-context.mts'
 import { stableDatabaseId } from '../sqlite/ids.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
+import type { MatchProgressContext } from './match-progress-repository.mts'
 
 export interface StoredScoreEvent {
   eventId: string
@@ -67,47 +68,6 @@ export class MatchRepository {
         database.exec('ROLLBACK')
         return { status: 'context_missing' }
       }
-      const activeStage = database
-        .prepare(
-          "SELECT id FROM stages WHERE competition_id = ? AND status = 'active' AND id <> ? LIMIT 1"
-        )
-        .get(context.competitionId, context.stageId)
-      if (activeStage) throw new Error('MATCH_STAGE_CONFLICT')
-      database
-        .prepare("UPDATE stages SET status = 'active' WHERE id = ? AND status = 'draft'")
-        .run(context.stageId)
-      database
-        .prepare(
-          "UPDATE competitions SET status = 'active', updated_at = ? WHERE id = ? AND status = 'draft'"
-        )
-        .run(input.event.systemTime, context.competitionId)
-      if (context.matchStatus === 'pending') {
-        database
-          .prepare(
-            `
-            INSERT OR IGNORE INTO match_session_transitions (
-              id, match_session_id, from_status, to_status, reason, created_at
-            ) VALUES (?, ?, 'pending', 'active', 'score_event', ?)
-          `
-          )
-          .run(
-            stableDatabaseId(context.matchSessionId, 'transition', 'score-event'),
-            context.matchSessionId,
-            input.event.systemTime
-          )
-        database
-          .prepare("UPDATE contestants SET status = 'active' WHERE id = ?")
-          .run(context.contestantId)
-      }
-      database
-        .prepare(
-          `
-        UPDATE match_sessions
-        SET status = 'active', started_at = COALESCE(started_at, ?)
-        WHERE id = ?
-      `
-        )
-        .run(input.event.systemTime, context.matchSessionId)
       const inserted = this.insertScoreEvent(database, {
         ...input.event,
         matchSessionId: context.matchSessionId,
@@ -119,6 +79,29 @@ export class MatchRepository {
       }
       database.exec('COMMIT')
       return { status: 'inserted' }
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  resetScores(match: MatchProgressContext, refereeIndexes: number[], occurredAt: string): void {
+    const database = this.connection.requireDatabase()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      for (const refereeIndex of refereeIndexes) {
+        const context = this.resolveContext(database, { ...match, refereeIndex })
+        if (!context) throw new Error('MATCH_STATE_CONFLICT')
+        if (!database.prepare(`SELECT 1 FROM score_events WHERE match_session_id = ? AND referee_id = ? LIMIT 1`)
+          .get(context.matchSessionId, context.refereeId)) continue
+        this.insertScoreEvent(database, {
+          eventId: randomUUID(), matchSessionId: context.matchSessionId, refereeId: context.refereeId,
+          connectionId: 'manual-reset', deviceId: 'manual-reset', role: 'primary', eventType: 0,
+          deviceTimestampMs: 0, receivedAt: occurredAt, systemTime: occurredAt,
+          totalPlus: 0, totalMinus: 0, currentTotal: 0, majorPenalty: 0
+        })
+      }
+      database.exec('COMMIT')
     } catch (error) {
       database.exec('ROLLBACK')
       throw error
@@ -272,20 +255,15 @@ export class MatchRepository {
 
   private resolveContext(
     database: DatabaseSync,
-    input: MatchScoreEventWrite
+    input: MatchProgressContext & { refereeIndex: number }
   ): {
-    competitionId: string
-    stageId: string
-    contestantId: string
     matchSessionId: string
-    matchStatus: string
     refereeId: string
   } | null {
     const row = database
       .prepare(
         `
-      SELECT c.id AS competition_id, s.id AS stage_id, p.id AS contestant_id,
-        ms.id AS match_session_id, ms.status AS match_status, r.id AS referee_id
+      SELECT ms.id AS matchSessionId, r.id AS refereeId
       FROM competitions c
       JOIN stages s ON s.competition_id = c.id
       JOIN competition_groups g ON g.stage_id = s.id
@@ -293,10 +271,7 @@ export class MatchRepository {
       JOIN match_sessions ms ON ms.contestant_id = p.id AND ms.attempt_number = ?
       JOIN referees r ON r.group_id = g.id AND r.referee_index = ?
       WHERE c.id = ? AND s.id = ? AND g.name = ? AND p.name = ?
-        AND c.status NOT IN ('completed', 'archived')
-        AND s.status <> 'completed'
-        AND ms.status IN ('pending', 'active')
-      ORDER BY s.position
+        AND c.status = 'active' AND s.status = 'active' AND ms.status = 'active'
       LIMIT 1
     `
       )
@@ -307,26 +282,8 @@ export class MatchRepository {
         input.stageId,
         input.groupName,
         input.contestantName
-      ) as
-      | {
-          competition_id: string
-          stage_id: string
-          contestant_id: string
-          match_session_id: string
-          match_status: string
-          referee_id: string
-        }
-      | undefined
-    return row
-      ? {
-          competitionId: row.competition_id,
-          stageId: row.stage_id,
-          contestantId: row.contestant_id,
-          matchSessionId: row.match_session_id,
-          matchStatus: row.match_status,
-          refereeId: row.referee_id
-        }
-      : null
+      ) as { matchSessionId: string; refereeId: string } | undefined
+    return row ?? null
   }
 
   private insertScoreEvent(database: DatabaseSync, event: StoredScoreEvent): boolean {

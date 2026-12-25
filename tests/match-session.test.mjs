@@ -31,8 +31,8 @@ function createFixture() {
     return { status: 'inserted' }
   }
   let contextImplementation = () => true
-  let transitionImplementation = (current, next, occurredAt) =>
-    progress.push({ type: 'transition', current, next, occurredAt })
+  let transitionImplementation = (current, next, disposition, occurredAt) =>
+    progress.push({ type: 'transition', current, next, disposition, occurredAt })
   const service = new MatchSessionService({
     requestWorker: async (method, params = {}) => {
       workerCalls.push({ method, params })
@@ -41,12 +41,9 @@ function createFixture() {
     persistEvent: (input) => persistenceImplementation(input),
     activateContext: (context, occurredAt) =>
       progress.push({ type: 'activate', context, occurredAt }),
-    transitionContext: (current, next, occurredAt) =>
-      transitionImplementation(current, next, occurredAt),
-    completeContext: (context, occurredAt) =>
-      progress.push({ type: 'complete', context, occurredAt }),
-    invalidateContext: (context, occurredAt) =>
-      progress.push({ type: 'invalidate', context, occurredAt }),
+    transitionContext: (current, next, disposition, occurredAt) =>
+      transitionImplementation(current, next, disposition, occurredAt),
+    finishContext: (context, type, occurredAt) => progress.push({ type, context, occurredAt }),
     validateContext: (...args) => contextImplementation(...args),
     replaceMediaBinding: (...args) => {
       mediaBindings.push(args)
@@ -153,13 +150,16 @@ function counterEvent(overrides = {}) {
 test('connects bindings and publishes explicit session state', async () => {
   const fixture = createFixture()
   const result = await fixture.service.start(startInput)
+  assert.equal(result.status.state, 'starting')
+  assert.deepEqual(fixture.progress, [])
+  const active = await fixture.service.enter()
 
   assert.deepEqual(
     fixture.workerCalls.map((value) => value.method),
-    ['device.disconnectAll', 'device.connectMany']
+    ['device.disconnectAll', 'device.connectMany', 'device.resetAll']
   )
   assert.equal(fixture.workerCalls[1].params.connections.length, 2)
-  assert.equal(result.status.state, 'active')
+  assert.equal(active.state, 'active')
   assert.equal(result.status.worker, 'ready')
   assert.equal(fixture.statuses[0].state, 'starting')
   assert.equal(fixture.statuses.at(-1).state, 'active')
@@ -184,6 +184,7 @@ test('rejects unconfigured contexts before controlling devices', async () => {
 
   fixture.setContextImplementation(() => true)
   await fixture.service.start(startInput)
+  await fixture.service.enter()
   fixture.setContextImplementation(() => false)
   await assert.rejects(
     fixture.service.transitionContext({
@@ -191,6 +192,7 @@ test('rejects unconfigured contexts before controlling devices', async () => {
       contestant_name: 'Bob',
       binding_version_id: null,
       progress_mode: 'reset',
+      disposition: 'complete',
       expected_media_key: null
     }),
     {
@@ -198,14 +200,15 @@ test('rejects unconfigured contexts before controlling devices', async () => {
     }
   )
   assert.equal(
-    fixture.workerCalls.some((call) => call.method === 'device.resetAll'),
-    false
+    fixture.workerCalls.filter((call) => call.method === 'device.resetAll').length,
+    1
   )
 })
 
 test('persists an event before publishing its score', async () => {
   const fixture = createFixture()
   await fixture.service.start(startInput)
+  await fixture.service.enter()
 
   fixture.service.handleWorkerEvent(counterEvent())
   fixture.service.handleWorkerEvent(
@@ -261,6 +264,7 @@ test('persists an event before publishing its score', async () => {
 test('does not publish an unpersisted score and contains invalid worker payloads', async () => {
   const fixture = createFixture()
   await fixture.service.start(startInput)
+  await fixture.service.enter()
   const updateCount = fixture.updates.length
   fixture.setPersistenceImplementation(() => {
     throw new Error('disk full')
@@ -291,6 +295,7 @@ test('does not publish an unpersisted score and contains invalid worker payloads
 test('deduplicates device events and resets all active connections', async () => {
   const fixture = createFixture()
   await fixture.service.start(startInput)
+  await fixture.service.enter()
   const event = counterEvent({
     eventId: 'duplicate-event',
     payload: { totalPlus: 1, totalMinus: 0 }
@@ -304,9 +309,10 @@ test('deduplicates device events and resets all active connections', async () =>
   assert.deepEqual(fixture.updates.at(-1).score, { total: 0, plus: 0, minus: 0, penalty: 0 })
 })
 
-test('keeps in-flight events on the old contestant while switching context', async () => {
+test('does not attribute reset traffic to a contestant while switching context', async () => {
   const fixture = createFixture()
   await fixture.service.start(startInput)
+  await fixture.service.enter()
   let releaseReset
   const resetPending = new Promise((resolve) => {
     releaseReset = resolve
@@ -325,12 +331,13 @@ test('keeps in-flight events on the old contestant while switching context', asy
       contestant_name: contestantName,
       binding_version_id: null,
       progress_mode: 'reset',
+      disposition: 'complete',
       expected_media_key: null
     })
   const switching = transition('Bob')
   await assert.rejects(transition('Charlie'), { code: 'MATCH_OPERATION_IN_PROGRESS' })
   fixture.service.handleWorkerEvent(counterEvent({ eventId: 'alice-final-event' }))
-  assert.equal(fixture.events.at(-1).contestantName, 'Alice')
+  assert.equal(fixture.events.length, 0)
 
   releaseReset()
   await switching
@@ -344,6 +351,7 @@ test('keeps in-flight events on the old contestant while switching context', asy
 test('restores the active playback session when a context transition fails', async () => {
   const fixture = createFixture()
   await fixture.service.start(startInput)
+  await fixture.service.enter()
   const binding = fixture.service.replaceMediaBinding(
     'Final',
     'Alice',
@@ -372,12 +380,13 @@ test('restores the active playback session when a context transition fails', asy
       contestant_name: 'Bob',
       binding_version_id: null,
       progress_mode: 'reset',
+      disposition: 'complete',
       expected_media_key: null
     }),
     /MATCH_STATE_CONFLICT/
   )
 
-  assert.deepEqual(fixture.contexts, [])
+  assert.deepEqual(fixture.contexts, [{ groupName: 'Final', contestantName: 'Alice' }])
   assert.equal(fixture.service.getStatus().media, 'aligned')
   assert.equal(fixture.service.updatePlayback({ ...snapshot, sequence: 2 }), 'aligned')
   fixture.service.handleWorkerEvent(counterEvent({ eventId: 'after-failed-transition' }))
@@ -387,18 +396,20 @@ test('restores the active playback session when a context transition fails', asy
 
 test('completes only an active persisted context', async () => {
   const fixture = createFixture()
-  assert.equal(fixture.service.completeCurrent(), false)
+  assert.throws(() => fixture.service.finishCurrent('complete'), { code: 'MATCH_STATE_CONFLICT' })
   await fixture.service.start(startInput)
-  assert.equal(fixture.service.completeCurrent(), true)
+  await fixture.service.enter()
+  fixture.service.finishCurrent('complete')
   assert.equal(fixture.progress.at(-1).type, 'complete')
   assert.equal(fixture.progress.at(-1).context.contestantName, 'Alice')
 })
 
 test('invalidates only an active persisted context', async () => {
   const fixture = createFixture()
-  assert.equal(fixture.service.invalidateCurrent(), false)
+  assert.throws(() => fixture.service.finishCurrent('invalidate'), { code: 'MATCH_STATE_CONFLICT' })
   await fixture.service.start(startInput)
-  assert.equal(fixture.service.invalidateCurrent(), true)
+  await fixture.service.enter()
+  fixture.service.finishCurrent('invalidate')
   assert.equal(fixture.progress.at(-1).type, 'invalidate')
   assert.equal(fixture.progress.at(-1).context.contestantName, 'Alice')
 })
@@ -429,6 +440,7 @@ test('rejects concurrent starts and cancels a start when stopping wins', async (
 test('publishes worker reconnect failures without losing the active session', async () => {
   const fixture = createFixture()
   await fixture.service.start(startInput)
+  await fixture.service.enter()
   fixture.service.markWorkerUnavailable()
   fixture.setWorkerImplementation(async (method, params) => {
     if (method === 'device.connectMany') throw new Error('worker unavailable')
@@ -464,6 +476,7 @@ test('rejects duplicate device bindings before connecting', async () => {
 test('captures a fresh playback anchor and persists media bindings', async () => {
   const fixture = createFixture()
   await fixture.service.start(startInput)
+  await fixture.service.enter()
   const parsed = normalizeMediaUrl('https://youtu.be/dQw4w9WgXcQ?si=demo')
   const binding = fixture.service.replaceMediaBinding('Final', 'Alice', parsed)
   assert.deepEqual(binding, {

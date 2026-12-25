@@ -93,6 +93,10 @@ function appendEvent(database, sourceKey, values) {
     values.contestantName
   )
   const aligned = values.mediaSyncStatus === 'aligned'
+  database.activateMatchSession({
+    sourceKey, stageId, groupName: values.groupName, contestantName: values.contestantName,
+    attemptNumber: values.attemptNumber ?? 1
+  }, systemTime)
   const result = database.appendMatchScoreEvent({
     sourceKey,
     stageId,

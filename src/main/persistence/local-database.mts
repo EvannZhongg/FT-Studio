@@ -4,8 +4,9 @@ import type {
 } from '../application/competitions/competition-service.mts'
 import type { CompetitionExportSnapshot } from '../application/exports/export-service.mts'
 import type { AppSettings } from '../application/settings/app-settings.mts'
-import type { CompetitionConfig, CompetitionListItem } from '../../shared/contracts/competition.mts'
+import type { CompetitionConfig, CompetitionListItem, CompetitionRefereeConfig } from '../../shared/contracts/competition.mts'
 import type { CompetitionStageConfig, StageConfigInput } from '../../shared/contracts/stage.mts'
+import type { AttemptExit } from '../../shared/contracts/stage.mts'
 import type {
   MediaBinding,
   MediaBindingVersion,
@@ -175,24 +176,33 @@ export class LocalDatabase {
     return this.matches.appendScoreEvent(input)
   }
 
-  activateMatchSession(context: MatchProgressContext, occurredAt: string): void {
-    this.matchProgress.activate(context, occurredAt)
+  activateMatchSession(context: MatchProgressContext, occurredAt: string, referees?: CompetitionRefereeConfig[]): void {
+    this.matchProgress.activate(context, occurredAt, referees)
   }
 
   transitionMatchSession(
     current: MatchProgressContext,
     next: MatchProgressContext,
+    disposition: Exclude<AttemptExit, 'invalidate'>,
     occurredAt: string
   ): void {
-    this.matchProgress.completeAndActivate(current, next, occurredAt)
+    this.matchProgress.transition(current, next, disposition, occurredAt)
   }
 
-  completeMatchSession(context: MatchProgressContext, occurredAt: string): void {
-    this.matchProgress.complete(context, occurredAt)
+  finishMatchSession(context: MatchProgressContext, disposition: AttemptExit, occurredAt: string): void {
+    this.matchProgress.finish(context, disposition, occurredAt)
   }
 
-  invalidateMatchSession(context: MatchProgressContext, occurredAt: string): void {
-    this.matchProgress.invalidate(context, occurredAt)
+  getCompetitionProgress(sourceKey: string) {
+    return this.matchProgress.getProgress(sourceKey)
+  }
+
+  readMatchScores(context: MatchProgressContext) {
+    return this.matchProgress.readScores(context)
+  }
+
+  resetMatchScores(context: MatchProgressContext, refereeIndexes: number[], occurredAt: string): void {
+    this.matches.resetScores(context, refereeIndexes, occurredAt)
   }
 
   replaceMediaBinding(
@@ -221,15 +231,6 @@ export class LocalDatabase {
     contestantName: string
   ): boolean {
     return this.matches.removeMediaBinding(sourceKey, stageId, groupName, contestantName)
-  }
-
-  listScoredContestants(
-    sourceKey: string,
-    stageId: string,
-    groupName: string,
-    attemptNumber: number
-  ): string[] {
-    return this.replay.listScoredContestants(sourceKey, stageId, groupName, attemptNumber)
   }
 
   getReplay(

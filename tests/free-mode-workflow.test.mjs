@@ -81,9 +81,11 @@ test('runs the Free Mode graph through SQLite score, replay, report and export q
         majorPenalty: 0
       }
     })
-    database.completeMatchSession(context, '2026-07-19T04:00:02.000Z')
+    database.finishMatchSession(context, 'complete', '2026-07-19T04:00:02.000Z')
 
-    assert.deepEqual(database.listScoredContestants(competition.id, stage.id, 'Free Mode', 1), ['Player 1'])
+    assert.deepEqual(database.getCompetitionProgress(competition.id).attempts[0].contestants, [
+      { name: 'Player 1', status: 'completed', hasScore: true }
+    ])
     assert.equal(database.getReplay(competition.id, 'Free Mode', 'Player 1').events.length, 1)
     assert.equal(database.getReport(competition.id).config.groups[0].name, 'Free Mode')
     assert.equal(database.getCompetitionExportSnapshot(competition.id).groups[0].name, 'Free Mode')

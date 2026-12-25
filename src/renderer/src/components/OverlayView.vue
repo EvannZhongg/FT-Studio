@@ -12,8 +12,8 @@
             {{ store.currentContext.contestantName || $t('ov_contestant_waiting') }}
           </span>
 
-          <button class="btn-dock" :disabled="contextChangePending" @click="changePlayer(1)" :title="$t('ov_btn_next')">Next ▶</button>
-          <button class="btn-dock btn-dock-reset" :disabled="contextChangePending" @click="store.resetAll()" :title="$t('ov_btn_reset')">R</button>
+          <button class="btn-dock" :disabled="!store.matchActive" @click="requestScoreAction('next')" :title="$t('ov_btn_next')">Next ▶</button>
+          <button class="btn-dock btn-dock-reset" :disabled="!store.matchActive" @click="requestScoreAction('reset')" :title="$t('ov_btn_reset')">R</button>
           <button class="btn-dock" @click="toggleWaveform" :class="{ active: showWaveform }" :title="$t('ov_btn_wave')">📈</button>
           <button class="btn-dock" @click="toggleSettings" :class="{ active: showSettings }" :title="$t('ov_btn_settings')">⚙️</button>
           <button class="btn-dock btn-dock-exit" @click="closeOverlay" :title="$t('ov_btn_close')">✖</button>
@@ -159,7 +159,6 @@ const resizeState = { startX: 0, startY: 0, startW: 0, startH: 0 }
 const showWaveform = ref(true)
 const showSettings = ref(false)
 const isDockVisible = ref(false)
-const contextChangePending = ref(false)
 const waveformCardRef = ref(null)
 let resizeObserver = null
 
@@ -604,33 +603,7 @@ const stopDrag = () => {
   draggingRefKey = null
 }
 
-const changePlayer = async (delta) => {
-  if (contextChangePending.value) return
-  const groupName = store.currentContext.groupName
-  const group = competitionStore.projectConfig.groups.find(g => g.name === groupName)
-  if (!group) return
-  const currentIdx = group.players.indexOf(store.currentContext.contestantName)
-
-  contextChangePending.value = true
-  try {
-    if (delta > 0 && store.currentContext.contestantName) {
-      store.broadcastPlayerScored(store.currentContext.contestantName)
-    }
-
-    const nextIdx = currentIdx + delta
-
-    if (nextIdx >= group.players.length && competitionStore.projectConfig.mode === 'FREE') {
-      const newPlayerName = `Player ${group.players.length + 1}`
-      group.players.push(newPlayerName)
-      await competitionStore.updateGroups(competitionStore.projectConfig.groups)
-      await store.setMatchContext(groupName, newPlayerName)
-    } else if (group.players[nextIdx]) {
-      await store.setMatchContext(groupName, group.players[nextIdx])
-    }
-  } finally {
-    contextChangePending.value = false
-  }
-}
+const requestScoreAction = (action) => window.ftOverlay?.scoreAction(action)
 </script>
 
 <style scoped lang="scss">

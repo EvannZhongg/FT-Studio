@@ -149,6 +149,9 @@ test('appends immutable score events idempotently', () => {
     majorPenalty: 0
   }
   try {
+    database.activateMatchSession({
+      sourceKey: competition.id, stageId: competition.stageId, groupName: 'Final', contestantName: 'Alice', attemptNumber: 1
+    }, event.systemTime)
     assert.deepEqual(
       database.appendMatchScoreEvent({
         sourceKey: competition.id,
@@ -309,6 +312,12 @@ test('enforces one current binding per contestant while retaining revisions and 
       database.getMediaBinding(competition.id, competition.stageId, 'Final', 'Bob')?.provider,
       'bilibili'
     )
+
+    for (const contestantName of ['Alice', 'Bob']) {
+      database.activateMatchSession({
+        sourceKey: competition.id, stageId: competition.stageId, groupName: 'Final', contestantName, attemptNumber: 1
+      }, '2026-07-18T08:59:00.000Z')
+    }
 
     assert.throws(
       () =>

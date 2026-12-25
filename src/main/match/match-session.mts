@@ -3,12 +3,15 @@ import {
   createRefereeScoringState,
   resetRefereeScoringState,
   type RefereeMode,
+  type RefereeScore,
   type RefereeScoringState
 } from '../domain/scoring.mts'
 import type {
   MatchScoreEventWrite,
   MatchScoreEventWriteResult
 } from '../persistence/local-database.mts'
+import type { AttemptExit } from '../../shared/contracts/stage.mts'
+import type { CompetitionRefereeConfig } from '../../shared/contracts/competition.mts'
 import type {
   ContextTransitionInput,
   ContextTransitionResult,
@@ -55,6 +58,7 @@ interface RefereeRuntime {
   name: string
   mode: RefereeMode
   scoring: RefereeScoringState
+  baseline: RefereeScore
   status: { pri: string; sec: string }
 }
 
@@ -65,14 +69,26 @@ interface MatchSessionDependencies {
     timeoutMs?: number
   ) => Promise<unknown>
   persistEvent: (input: MatchScoreEventWrite) => MatchScoreEventWriteResult
-  activateContext?: (context: MatchPersistenceContext, occurredAt: string) => void
+  activateContext?: (
+    context: MatchPersistenceContext,
+    occurredAt: string,
+    referees: CompetitionRefereeConfig[]
+  ) => void
   transitionContext?: (
     current: MatchPersistenceContext,
     next: MatchPersistenceContext,
+    disposition: Exclude<AttemptExit, 'invalidate'>,
     occurredAt: string
   ) => void
-  completeContext?: (context: MatchPersistenceContext, occurredAt: string) => void
-  invalidateContext?: (context: MatchPersistenceContext, occurredAt: string) => void
+  finishContext?: (
+    context: MatchPersistenceContext,
+    disposition: AttemptExit,
+    occurredAt: string
+  ) => void
+  readScores?: (
+    context: MatchPersistenceContext
+  ) => Array<RefereeScore & { index: number; savedAt: string }>
+  resetScores?: (context: MatchPersistenceContext, referees: number[], occurredAt: string) => void
   validateContext?: (
     sourceKey: string,
     stageId: string,
@@ -135,6 +151,9 @@ export class MatchSessionService {
   private attemptNumber = 1
   private operationVersion = 0
   private controlOperationPending = false
+  private preparedReferees: MatchRefereeBinding[] | null = null
+  private counterResetFailed = false
+  private startOperationPending = false
 
   constructor(dependencies: MatchSessionDependencies) {
     this.dependencies = dependencies
@@ -168,7 +187,12 @@ export class MatchSessionService {
     input: MatchStartInput
   ): Promise<{ connections: unknown[]; status: MatchStatusUpdate }> {
     const normalized = validateStartInput(input)
-    if (this.state === 'starting' || this.state === 'active' || this.state === 'stopping') {
+    if (
+      this.startOperationPending ||
+      this.state === 'starting' ||
+      this.state === 'active' ||
+      this.state === 'stopping'
+    ) {
       throw new MatchSessionError('MATCH_STATE_CONFLICT', `Cannot start while ${this.state}`)
     }
     if (
@@ -179,13 +203,14 @@ export class MatchSessionService {
         normalized.groupName,
         normalized.contestantName,
         normalized.attemptNumber,
-        normalized.referees.map((referee) => referee.index)
+        []
       )
     ) {
       throw new MatchSessionError('MATCH_CONTEXT_INVALID', 'Match context is not configured')
     }
 
     const operationVersion = ++this.operationVersion
+    this.startOperationPending = true
     this.state = 'starting'
     this.persistence = 'idle'
     this.worker = 'reconnecting'
@@ -193,6 +218,8 @@ export class MatchSessionService {
     this.mediaSession.reset()
     this.errorCode = null
     this.lastSavedAt = null
+    this.preparedReferees = null
+    this.counterResetFailed = false
     this.publishStatus()
 
     try {
@@ -201,18 +228,9 @@ export class MatchSessionService {
       this.configure(normalized)
 
       const requests = this.deviceSession.configure(normalized.referees)
-      if (requests.length === 0) {
-        this.activatePersistenceContext()
-        this.worker = 'ready'
-        this.state = 'active'
-        this.publishStatus()
-        return { connections: [], status: this.getStatus() }
-      }
-
-      const result = await this.connectConfigured(requests)
+      const result = requests.length ? await this.connectConfigured(requests) : { connections: [] }
       this.assertCurrentOperation(operationVersion)
-      this.activatePersistenceContext()
-      this.state = 'active'
+      this.preparedReferees = normalized.referees
       this.updateWorkerStatusFromConnections()
       this.publishStatus()
       return { ...result, status: this.getStatus() }
@@ -227,6 +245,37 @@ export class MatchSessionService {
       this.publishStatus()
       await this.deviceSession.disconnectAfterCancelledStart()
       throw error
+    } finally {
+      this.startOperationPending = false
+    }
+  }
+
+  async enter(): Promise<MatchStatusUpdate> {
+    if (this.state !== 'starting' || !this.preparedReferees) {
+      throw new MatchSessionError('MATCH_STATE_CONFLICT', 'Device preparation is incomplete')
+    }
+    this.assertControlAvailable()
+    const operationVersion = this.operationVersion
+    const referees = this.preparedReferees.map((binding) => ({
+      ...binding,
+      primaryDeviceId: binding.primaryDeviceId || '',
+      secondaryDeviceId: binding.secondaryDeviceId || ''
+    }))
+    this.controlOperationPending = true
+    try {
+      const context = this.currentPersistenceContext()
+      const scores = this.dependencies.readScores?.(context) ?? []
+      await this.resetDeviceCounters()
+      this.assertCurrentOperation(operationVersion)
+      this.dependencies.activateContext?.(context, this.now().toISOString(), referees)
+      this.preparedReferees = null
+      this.state = 'active'
+      this.restoreScores(scores)
+      this.emitContext({ groupName: this.groupName, contestantName: this.contestantName })
+      this.publishStatus()
+      return this.getStatus()
+    } finally {
+      this.controlOperationPending = false
     }
   }
 
@@ -249,6 +298,7 @@ export class MatchSessionService {
     this.referees.clear()
     this.mediaSession.reset()
     this.controlOperationPending = false
+    this.preparedReferees = null
     this.worker = 'idle'
     this.media = 'not_ready'
     if (ok) {
@@ -276,6 +326,8 @@ export class MatchSessionService {
 
   async reconnectWorker(): Promise<{ connections: unknown[] }> {
     if (this.state !== 'active') return { connections: [] }
+    this.assertControlAvailable()
+    this.controlOperationPending = true
     const operationVersion = this.operationVersion
     const requests = this.deviceSession.connectionRequests()
     this.worker = 'reconnecting'
@@ -290,6 +342,9 @@ export class MatchSessionService {
     try {
       const result = await this.connectConfigured(requests)
       this.assertCurrentOperation(operationVersion)
+      await this.resetDeviceCounters()
+      this.assertCurrentOperation(operationVersion)
+      this.rebaseReferees()
       this.updateWorkerStatusFromConnections()
       this.publishStatus()
       return result
@@ -300,6 +355,8 @@ export class MatchSessionService {
         this.reportError(this.errorCode, error)
       }
       throw error
+    } finally {
+      this.controlOperationPending = false
     }
   }
 
@@ -308,14 +365,18 @@ export class MatchSessionService {
     validateContext(groupName, contestantName)
     if (
       (input.progress_mode !== 'continue' && input.progress_mode !== 'reset') ||
+      !['pause', 'complete', 'skip'].includes(input.disposition) ||
       (input.binding_version_id !== null && !boundedString(input.binding_version_id, 256)) ||
       (input.expected_media_key !== null && !boundedString(input.expected_media_key, 1024))
     ) {
       throw new MatchSessionError('MATCH_CONTEXT_INVALID', 'Media transition input is invalid')
     }
     this.requireActive()
-    if (groupName === this.groupName && contestantName === this.contestantName) {
-      throw new MatchSessionError('MATCH_CONTEXT_INVALID', 'Target context is already active')
+    if (groupName !== this.groupName || contestantName === this.contestantName) {
+      throw new MatchSessionError(
+        'MATCH_CONTEXT_INVALID',
+        'Select another contestant in the current group'
+      )
     }
     if (
       this.dependencies.validateContext &&
@@ -330,9 +391,7 @@ export class MatchSessionService {
     ) {
       throw new MatchSessionError('MATCH_CONTEXT_INVALID', 'Match context is not configured')
     }
-    if (this.controlOperationPending) {
-      throw new MatchSessionError('MATCH_OPERATION_IN_PROGRESS', 'A match control is in progress')
-    }
+    this.assertControlAvailable()
 
     const operationVersion = this.operationVersion
     this.controlOperationPending = true
@@ -353,26 +412,21 @@ export class MatchSessionService {
       )
       this.media = 'not_ready'
       this.publishStatus()
-      await this.deviceSession.resetAll()
+      const next = { ...this.currentPersistenceContext(), groupName, contestantName }
+      const scores = this.dependencies.readScores?.(next) ?? []
+      await this.resetDeviceCounters()
       this.assertCurrentOperation(operationVersion)
+      this.rebaseReferees()
       this.dependencies.transitionContext?.(
         this.currentPersistenceContext(),
-        {
-          sourceKey: this.sourceKey,
-          stageId: this.stageId,
-          groupName,
-          contestantName,
-          attemptNumber: this.attemptNumber
-        },
+        next,
+        input.disposition,
         this.now().toISOString()
       )
       contextTransitioned = true
       this.groupName = groupName
       this.contestantName = contestantName
-      for (const runtime of this.referees.values()) {
-        runtime.scoring = resetRefereeScoringState(runtime.scoring)
-        this.emitReferee(runtime)
-      }
+      this.restoreScores(scores)
       const playback = targetMedia.binding
         ? this.mediaSession.beginPlayback(
             this.currentMediaContext(),
@@ -405,37 +459,38 @@ export class MatchSessionService {
 
   async reset(): Promise<unknown> {
     this.requireActive()
-    if (this.controlOperationPending) {
-      throw new MatchSessionError('MATCH_OPERATION_IN_PROGRESS', 'A match control is in progress')
-    }
+    this.assertControlAvailable()
     const operationVersion = this.operationVersion
     this.controlOperationPending = true
     try {
-      const result = await this.deviceSession.resetAll()
+      const result = await this.resetDeviceCounters()
       this.assertCurrentOperation(operationVersion)
-      for (const runtime of this.referees.values()) {
-        runtime.scoring = resetRefereeScoringState(runtime.scoring)
-        this.emitReferee(runtime)
-      }
+      this.rebaseReferees()
+      this.dependencies.resetScores?.(
+        this.currentPersistenceContext(),
+        [...this.referees.keys()],
+        this.now().toISOString()
+      )
+      this.restoreScores(this.dependencies.readScores?.(this.currentPersistenceContext()) ?? [])
+      this.publishStatus()
       return result
     } finally {
       this.controlOperationPending = false
     }
   }
 
-  completeCurrent(): boolean {
-    if (this.state !== 'active') return false
-    this.dependencies.completeContext?.(this.currentPersistenceContext(), this.now().toISOString())
-    return true
-  }
-
-  invalidateCurrent(): boolean {
-    if (this.state !== 'active') return false
-    this.dependencies.invalidateContext?.(
-      this.currentPersistenceContext(),
-      this.now().toISOString()
-    )
-    return true
+  finishCurrent(disposition: AttemptExit): void {
+    this.assertControlAvailable()
+    if (this.state === 'active') {
+      this.dependencies.finishContext?.(
+        this.currentPersistenceContext(),
+        disposition,
+        this.now().toISOString()
+      )
+    } else if (disposition !== 'pause') {
+      throw new MatchSessionError('MATCH_STATE_CONFLICT', 'There is no active attempt')
+    }
+    this.beginStopping()
   }
 
   beginPlayback(bindingVersionId: string): ReturnType<MatchMediaSession['beginPlayback']> {
@@ -525,7 +580,13 @@ export class MatchSessionService {
       this.emitReferee(runtime)
       return
     }
-    if (message.event !== 'device.counter') return
+    if (
+      message.event !== 'device.counter' ||
+      this.state !== 'active' ||
+      this.controlOperationPending ||
+      this.counterResetFailed
+    )
+      return
     if (typeof message.eventId !== 'string') {
       throw new MatchSessionError('MATCH_EVENT_INVALID', 'Counter event id is invalid')
     }
@@ -550,6 +611,7 @@ export class MatchSessionService {
     message: Record<string, unknown> & { payload: Record<string, unknown> }
   ): void {
     const timestamp = this.now().toISOString()
+    const score = this.effectiveScore(runtime, next)
     const media = this.mediaSession.capture(this.currentMediaContext())
     this.persistence = 'saving'
     this.media = media.status
@@ -574,10 +636,10 @@ export class MatchSessionService {
           deviceTimestampMs: integerValue(message.payload.deviceTimestampMs),
           receivedAt: timestamp,
           systemTime: timestamp,
-          totalPlus: next.score.plus,
-          totalMinus: next.score.minus,
-          currentTotal: next.score.total,
-          majorPenalty: next.score.penalty,
+          totalPlus: score.plus,
+          totalMinus: score.minus,
+          currentTotal: score.total,
+          majorPenalty: score.penalty,
           mediaBindingVersionId: media.bindingVersionId,
           mediaProvider: media.provider,
           mediaId: media.mediaId,
@@ -620,6 +682,7 @@ export class MatchSessionService {
         name: binding.name,
         mode: binding.mode,
         scoring: createRefereeScoringState(binding.mode),
+        baseline: { total: 0, plus: 0, minus: 0, penalty: 0 },
         status: {
           pri: binding.primaryDeviceId ? 'connecting' : 'n/a',
           sec: binding.mode === 'DUAL' && binding.secondaryDeviceId ? 'connecting' : 'n/a'
@@ -630,8 +693,69 @@ export class MatchSessionService {
     }
   }
 
-  private activatePersistenceContext(): void {
-    this.dependencies.activateContext?.(this.currentPersistenceContext(), this.now().toISOString())
+  private restoreScores(scores: Array<RefereeScore & { index: number; savedAt: string }>): void {
+    const byReferee = new Map(scores.map((score) => [score.index, score]))
+    this.lastSavedAt = scores.reduce<string | null>(
+      (latest, score) => (!latest || score.savedAt > latest ? score.savedAt : latest),
+      null
+    )
+    this.persistence = scores.length ? 'saved' : 'idle'
+    for (const runtime of this.referees.values()) {
+      runtime.baseline = byReferee.get(runtime.index) ?? { total: 0, plus: 0, minus: 0, penalty: 0 }
+      runtime.scoring = resetRefereeScoringState(runtime.scoring)
+      this.emitReferee(runtime)
+    }
+  }
+
+  private rebaseReferees(): void {
+    for (const runtime of this.referees.values()) {
+      runtime.baseline = this.effectiveScore(runtime)
+      runtime.scoring = resetRefereeScoringState(runtime.scoring)
+    }
+  }
+
+  private effectiveScore(runtime: RefereeRuntime, scoring = runtime.scoring): RefereeScore {
+    return {
+      total: runtime.baseline.total + scoring.score.total,
+      plus: runtime.baseline.plus + scoring.score.plus,
+      minus: runtime.baseline.minus + scoring.score.minus,
+      penalty: runtime.baseline.penalty + scoring.score.penalty
+    }
+  }
+
+  private assertControlAvailable(): void {
+    if (this.controlOperationPending) {
+      throw new MatchSessionError('MATCH_OPERATION_IN_PROGRESS', 'A match control is in progress')
+    }
+  }
+
+  private async resetDeviceCounters(): Promise<unknown> {
+    if (!this.deviceSession.connectionRequests().length) return null
+    try {
+      const result = await this.deviceSession.resetAll()
+      if (
+        isRecord(result) &&
+        Array.isArray(result.connections) &&
+        result.connections.some((value) => {
+          if (!isRecord(value) || value.status !== 'error') return false
+          const device = this.deviceSession.connectionFor(stringValue(value.connectionId))
+          const role = device?.role === 'primary' ? 'pri' : 'sec'
+          return device && this.referees.get(device.refereeIndex)?.status[role] === 'connected'
+        })
+      )
+        throw new MatchSessionError(
+          'MATCH_DEVICE_RESET_FAILED',
+          'A connected counter could not reset'
+        )
+      this.counterResetFailed = false
+      if (this.errorCode === 'MATCH_DEVICE_RESET_FAILED') this.errorCode = null
+      return result
+    } catch (error) {
+      this.counterResetFailed = true
+      this.worker = 'error'
+      this.reportError('MATCH_DEVICE_RESET_FAILED', error)
+      throw error
+    }
   }
 
   private currentPersistenceContext(): MatchPersistenceContext {
@@ -680,7 +804,7 @@ export class MatchSessionService {
       index: runtime.index,
       name: runtime.name,
       mode: runtime.mode,
-      score: { ...runtime.scoring.score },
+      score: this.effectiveScore(runtime),
       status: { ...runtime.status }
     })
   }

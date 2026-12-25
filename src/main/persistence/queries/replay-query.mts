@@ -36,31 +36,6 @@ export class ReplayQuery {
     this.connection = connection
   }
 
-  listScoredContestants(
-    sourceKey: string,
-    stageId: string,
-    groupName: string,
-    attemptNumber: number
-  ): string[] {
-    const rows = this.connection
-      .requireDatabase()
-      .prepare(
-        `
-      SELECT DISTINCT p.name, p.position
-      FROM competitions c
-      JOIN stages s ON s.competition_id = c.id
-      JOIN competition_groups g ON g.stage_id = s.id
-      JOIN contestants p ON p.group_id = g.id
-      JOIN match_sessions ms ON ms.contestant_id = p.id
-      WHERE c.id = ? AND s.id = ? AND g.name = ?
-        AND ms.attempt_number = ? AND ms.status = 'completed'
-      ORDER BY p.position
-    `
-      )
-      .all(sourceKey, stageId, groupName, attemptNumber) as Array<{ name: string }>
-    return rows.map((row) => row.name)
-  }
-
   get(
     sourceKey: string,
     groupName: string,
@@ -104,7 +79,7 @@ export class ReplayQuery {
       JOIN score_events e ON e.match_session_id = ms.id
       JOIN referees r ON r.id = e.referee_id
       WHERE ms.contestant_id = ?
-      ORDER BY e.system_time, r.referee_index, e.event_id
+      ORDER BY e.system_time, e.rowid
     `
       )
       .all(contestant.id) as Array<Record<string, string | number | null>>

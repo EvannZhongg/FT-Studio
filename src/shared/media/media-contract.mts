@@ -58,6 +58,7 @@ export interface ContextTransitionInput {
   binding_version_id: string | null
   progress_mode: MediaProgressMode
   expected_media_key: string | null
+  disposition: 'pause' | 'complete' | 'skip'
 }
 
 export interface ContextTransitionResult {

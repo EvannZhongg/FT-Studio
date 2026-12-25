@@ -25,6 +25,11 @@ export function registerMatchIpc(
     return matchSession.transitionContext(input)
   })
 
+  ipcMain.handle(IPC_CHANNELS.match.enter, (event) => {
+    context.assertMainSender(event)
+    return matchSession.enter()
+  })
+
   ipcMain.handle(IPC_CHANNELS.match.beginPlayback, (event, bindingVersionId) => {
     context.assertMainSender(event)
     return matchSession.beginPlayback(bindingVersionId)
@@ -72,49 +77,30 @@ export function registerMatchIpc(
     return matchSession.removeMediaBinding(groupName, contestantName)
   })
 
-  ipcMain.handle(
-    IPC_CHANNELS.match.listScored,
-    (event, sourceKey, stageId, groupName, attemptNumber) => {
-      context.assertMainSender(event)
-      if (
-        typeof sourceKey !== 'string' ||
-        !sourceKey ||
-        sourceKey.length > 256 ||
-        typeof stageId !== 'string' ||
-        !stageId ||
-        stageId.length > 128 ||
-        typeof groupName !== 'string' ||
-        !groupName ||
-        groupName.length > 256 ||
-        !Number.isSafeInteger(attemptNumber) ||
-        attemptNumber < 1 ||
-        attemptNumber > 20
-      ) {
-        throw new Error('IPC_INVALID_MATCH_CONTEXT')
-      }
-      return requireDatabase(context.getDatabase).listScoredContestants(
-        sourceKey,
-        stageId,
-        groupName,
-        attemptNumber
-      )
+  ipcMain.handle(IPC_CHANNELS.match.getProgress, (event, sourceKey) => {
+    context.assertMainSender(event)
+    if (typeof sourceKey !== 'string' || !sourceKey || sourceKey.length > 256) {
+      throw new Error('IPC_INVALID_MATCH_CONTEXT')
     }
-  )
+    return requireDatabase(context.getDatabase).getCompetitionProgress(sourceKey)
+  })
 
   ipcMain.handle(IPC_CHANNELS.match.reset, async (event) => {
     context.assertMainSender(event)
     return matchSession.reset()
   })
 
-  ipcMain.handle(IPC_CHANNELS.match.stop, async (event) => {
+  ipcMain.handle(IPC_CHANNELS.match.stop, async (event, action) => {
     context.assertMainSender(event)
-    matchSession.completeCurrent()
-    return { ...(await stopDeviceSessions('score-page-exit')), sessionFinalized: true }
-  })
-
-  ipcMain.handle(IPC_CHANNELS.match.invalidate, async (event) => {
-    context.assertMainSender(event)
-    matchSession.invalidateCurrent()
-    return { ...(await stopDeviceSessions('invalidate-session')), sessionFinalized: true }
+    if (
+      action !== 'pause' &&
+      action !== 'complete' &&
+      action !== 'skip' &&
+      action !== 'invalidate'
+    ) {
+      throw new Error('IPC_INVALID_MATCH_ACTION')
+    }
+    matchSession.finishCurrent(action)
+    return { ...(await stopDeviceSessions(action)), sessionFinalized: true }
   })
 }

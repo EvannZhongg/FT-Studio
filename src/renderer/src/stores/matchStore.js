@@ -23,7 +23,7 @@ export const useMatchStore = defineStore('match', {
     matchStatus: initialMatchStatus(),
     currentContext: { groupName: '', contestantName: '' },
     activePlayback: null,
-    scoredPlayers: new Set()
+    competitionProgress: { lastContext: null, attempts: [] }
   }),
 
   actions: {
@@ -31,7 +31,7 @@ export const useMatchStore = defineStore('match', {
       this.referees = {}
       this.currentContext = { groupName: '', contestantName: '' }
       this.activePlayback = null
-      this.scoredPlayers = new Set()
+      this.competitionProgress = { lastContext: null, attempts: [] }
     },
 
     updateScore(payload) {
@@ -49,13 +49,14 @@ export const useMatchStore = defineStore('match', {
       }
     },
 
-    async transitionMatchContext(groupName, contestantName, binding, progressMode = 'reset') {
+    async transitionMatchContext(groupName, contestantName, binding, progressMode, disposition) {
       if (!window.ftEngine?.match) throw new Error('LOCAL_MATCH_UNAVAILABLE')
       const result = await window.ftEngine.match.transitionContext({
         group_name: groupName,
         contestant_name: contestantName,
         binding_version_id: binding?.version_id || null,
         progress_mode: progressMode,
+        disposition,
         expected_media_key: binding
           ? `${binding.provider}:${binding.media_id}:${binding.segment}`
           : null
@@ -115,43 +116,38 @@ export const useMatchStore = defineStore('match', {
         this.matchActive = result.status.state === 'active'
       } catch (error) {
         console.error('Setup failed:', error)
-        await this.stopMatch()
+        if (this.matchStatus.state !== 'active') await this.stopMatch('pause')
         throw error
       }
+    },
+
+    async enterMatch() {
+      this.matchStatus = await window.ftEngine.match.enter()
+      this.matchActive = this.matchStatus.state === 'active'
     },
 
     async resetAll() {
       if (!window.ftEngine?.match) throw new Error('LOCAL_MATCH_UNAVAILABLE')
       await window.ftEngine.match.reset()
-      for (const referee of Object.values(this.referees)) {
-        referee.total = 0
-        referee.plus = 0
-        referee.minus = 0
-      }
     },
 
-    async finalizeMatch(command) {
+    async stopMatch(action) {
       if (finalizeMatchPromise) return finalizeMatchPromise
-      if (!['stop', 'invalidate'].includes(command)) {
-        throw new Error('MATCH_FINALIZE_COMMAND_INVALID')
-      }
       const pending = (async () => {
         let completed = false
         try {
           const result = window.ftEngine?.match
-            ? await window.ftEngine.match[command === 'invalidate' ? 'invalidate' : 'stop']()
+            ? await window.ftEngine.match.stop(action)
             : { ok: true, worker: { status: 'skipped' }, sessionFinalized: true }
           completed = result.sessionFinalized !== false
           if (!result.ok) console.warn('Some device owners did not stop cleanly', result)
           return result
         } catch (error) {
-          console.error(`${command} match failed:`, error)
+          console.error(`Could not ${action} match:`, error)
           return {
             ok: false,
-            worker: {
-              status: 'error',
-              error: command === 'invalidate' ? 'MATCH_INVALIDATE_FAILED' : 'MATCH_STOP_FAILED'
-            },
+            worker: { status: 'error', error: 'MATCH_STOP_FAILED' },
+            error: String(error?.message || error),
             sessionFinalized: false
           }
         } finally {
@@ -166,14 +162,6 @@ export const useMatchStore = defineStore('match', {
       })
       finalizeMatchPromise = pending
       return pending
-    },
-
-    stopMatch() {
-      return this.finalizeMatch('stop')
-    },
-
-    invalidateMatch() {
-      return this.finalizeMatch('invalidate')
     },
 
     async connectMatchEvents() {
@@ -274,32 +262,13 @@ export const useMatchStore = defineStore('match', {
       }
     },
 
-    async fetchScoredPlayers(groupName) {
-      if (!groupName) return
-      const competitionStore = useCompetitionStore()
-      try {
-        if (!window.ftEngine?.match || !competitionStore.projectConfig.id) {
-          throw new Error('LOCAL_MATCH_UNAVAILABLE')
-        }
-        if (!competitionStore.activeStageId) throw new Error('STAGE_NOT_SELECTED')
-        const scored = await window.ftEngine.match.listScored(
-          competitionStore.projectConfig.id,
-          competitionStore.activeStageId,
-          groupName,
-          competitionStore.activeAttemptNumber
-        )
-        this.scoredPlayers = new Set(scored)
-      } catch (error) {
-        console.error('Fetch status failed', error)
-      }
-    },
-
-    broadcastPlayerScored(contestantName) {
-      if (contestantName) this.scoredPlayers.add(contestantName)
-    },
-
-    clearScoredStatus(contestantName) {
-      if (contestantName) this.scoredPlayers.delete(contestantName)
+    async fetchProgress() {
+      const competition = useCompetitionStore()
+      const sourceKey = competition.projectConfig.id
+      if (!window.ftEngine?.match || !sourceKey) throw new Error('LOCAL_MATCH_UNAVAILABLE')
+      const progress = await window.ftEngine.match.getProgress(sourceKey)
+      if (competition.projectConfig.id === sourceKey) this.competitionProgress = progress
+      return progress
     }
   }
 })

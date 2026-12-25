@@ -115,6 +115,10 @@ test('configures multiple stages, attempts and stable ordering', () => {
       /STAGE_NAME_DUPLICATE/
     )
 
+    database.activateMatchSession({
+      sourceKey: competition.id, stageId: final.id, groupName: 'Open', contestantName: 'Alice', attemptNumber: 3
+    }, '2026-07-19T00:00:00.000Z')
+
     assert.deepEqual(
       database.appendMatchScoreEvent({
         sourceKey: competition.id,
@@ -154,7 +158,7 @@ test('configures multiple stages, attempts and stable ordering', () => {
     assert.equal(
       queryDatabase(
         database,
-        "SELECT COUNT(*) AS count FROM match_session_transitions WHERE reason = 'score_event'"
+        "SELECT COUNT(*) AS count FROM match_session_transitions WHERE reason = 'start'"
       ).count,
       1
     )

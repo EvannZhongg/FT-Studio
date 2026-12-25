@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type {
+  AttemptContext,
+  AttemptExit,
+  AttemptStatus,
+  CompetitionProgress,
+  GroupAttempt
+} from '../../../shared/contracts/stage.mts'
+import type { RefereeScore } from '../../domain/scoring.mts'
+import type { CompetitionRefereeConfig } from '../../../shared/contracts/competition.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
+import { saveGroupReferees } from '../sqlite/stage-graph.mts'
 
-export interface MatchProgressContext {
+export interface MatchProgressContext extends AttemptContext {
   sourceKey: string
-  stageId: string
-  groupName: string
-  contestantName: string
-  attemptNumber: number
 }
 
 interface SessionRow {
@@ -17,7 +23,7 @@ interface SessionRow {
   stage_status: string
   contestant_id: string
   match_session_id: string
-  match_status: 'pending' | 'active' | 'completed' | 'invalidated'
+  match_status: AttemptStatus
 }
 
 export class MatchProgressRepository {
@@ -27,12 +33,18 @@ export class MatchProgressRepository {
     this.connection = connection
   }
 
-  activate(context: MatchProgressContext, occurredAt: string): void {
+  activate(
+    context: MatchProgressContext,
+    occurredAt: string,
+    referees?: CompetitionRefereeConfig[]
+  ): void {
     const database = this.connection.requireDatabase()
     database.exec('BEGIN IMMEDIATE')
     try {
       const session = this.requireSession(database, context)
       this.activateSession(database, session, occurredAt, 'start')
+      if (referees)
+        saveGroupReferees(database, context.sourceKey, context.stageId, context.groupName, referees)
       database.exec('COMMIT')
     } catch (error) {
       database.exec('ROLLBACK')
@@ -40,9 +52,10 @@ export class MatchProgressRepository {
     }
   }
 
-  completeAndActivate(
+  transition(
     current: MatchProgressContext,
     next: MatchProgressContext,
+    disposition: Exclude<AttemptExit, 'invalidate'>,
     occurredAt: string
   ): void {
     const database = this.connection.requireDatabase()
@@ -52,19 +65,14 @@ export class MatchProgressRepository {
       const nextSession = this.requireSession(database, next)
       if (
         currentSession.competition_id !== nextSession.competition_id ||
-        currentSession.stage_id !== nextSession.stage_id
+        currentSession.stage_id !== nextSession.stage_id ||
+        current.groupName !== next.groupName ||
+        current.attemptNumber !== next.attemptNumber ||
+        currentSession.match_session_id === nextSession.match_session_id
       ) {
         throw new Error('MATCH_CONTEXT_TRANSITION_INVALID')
       }
-      if (currentSession.match_session_id === nextSession.match_session_id) {
-        database.exec('COMMIT')
-        return
-      }
-      if (currentSession.match_status === 'completed' && nextSession.match_status === 'active') {
-        database.exec('COMMIT')
-        return
-      }
-      this.completeSession(database, currentSession, occurredAt, 'context_switch')
+      this.finishSession(database, currentSession, disposition, occurredAt)
       this.activateSession(database, nextSession, occurredAt, 'context_switch')
       database.exec('COMMIT')
     } catch (error) {
@@ -73,11 +81,11 @@ export class MatchProgressRepository {
     }
   }
 
-  complete(context: MatchProgressContext, occurredAt: string): void {
+  finish(context: MatchProgressContext, disposition: AttemptExit, occurredAt: string): void {
     const database = this.connection.requireDatabase()
     database.exec('BEGIN IMMEDIATE')
     try {
-      this.completeSession(database, this.requireSession(database, context), occurredAt, 'finish')
+      this.finishSession(database, this.requireSession(database, context), disposition, occurredAt)
       database.exec('COMMIT')
     } catch (error) {
       database.exec('ROLLBACK')
@@ -85,39 +93,68 @@ export class MatchProgressRepository {
     }
   }
 
-  invalidate(context: MatchProgressContext, occurredAt: string): void {
-    const database = this.connection.requireDatabase()
-    database.exec('BEGIN IMMEDIATE')
-    try {
-      const session = this.requireSession(database, context)
-      if (session.match_status === 'invalidated') {
-        database.exec('COMMIT')
-        return
-      }
-      if (session.match_status === 'pending') throw new Error('MATCH_STATE_CONFLICT')
-      database
-        .prepare(
-          `
-          UPDATE match_sessions
-          SET status = 'invalidated', invalidated_at = ?
-          WHERE id = ?
+  getProgress(sourceKey: string): CompetitionProgress {
+    const rows = this.connection
+      .requireDatabase()
+      .prepare(
         `
-        )
-        .run(occurredAt, session.match_session_id)
-      this.recordTransition(
-        database,
-        session.match_session_id,
-        session.match_status,
-        'invalidated',
-        'invalidate',
-        occurredAt
+      SELECT s.id AS stageId, g.name AS groupName, m.attempt_number AS attemptNumber,
+        p.name, m.status, m.id = c.resume_session_id AS isLast,
+        EXISTS (SELECT 1 FROM score_events e WHERE e.match_session_id = m.id) AS hasScore
+      FROM competitions c
+      JOIN stages s ON s.competition_id = c.id
+      JOIN competition_groups g ON g.stage_id = s.id
+      JOIN contestants p ON p.group_id = g.id
+      JOIN match_sessions m ON m.contestant_id = p.id
+      WHERE c.id = ?
+      ORDER BY s.position, m.attempt_number, g.position, p.position
+    `
       )
-      this.updateContestantStatus(database, session.contestant_id)
-      database.exec('COMMIT')
-    } catch (error) {
-      database.exec('ROLLBACK')
-      throw error
+      .all(sourceKey) as unknown as Array<
+      Omit<AttemptContext, 'contestantName'> & {
+        name: string
+        status: AttemptStatus
+        isLast: number
+        hasScore: number
+      }
+    >
+    const attempts: GroupAttempt[] = []
+    let lastContext: AttemptContext | null = null
+    for (const { stageId, groupName, attemptNumber, name, status, isLast, hasScore } of rows) {
+      let group = attempts.at(-1)
+      if (
+        group?.stageId !== stageId ||
+        group.groupName !== groupName ||
+        group.attemptNumber !== attemptNumber
+      ) {
+        group = { stageId, groupName, attemptNumber, contestants: [] }
+        attempts.push(group)
+      }
+      group.contestants.push({ name, status, hasScore: Boolean(hasScore) })
+      if (isLast) lastContext = { stageId, groupName, attemptNumber, contestantName: name }
     }
+    return { lastContext, attempts }
+  }
+
+  readScores(
+    context: MatchProgressContext
+  ): Array<RefereeScore & { index: number; savedAt: string }> {
+    const database = this.connection.requireDatabase()
+    const session = this.requireSession(database, context)
+    return database
+      .prepare(
+        `
+      SELECT r.referee_index AS "index", e.total_plus AS plus, e.total_minus AS minus,
+        e.current_total AS total, e.major_penalty AS penalty, e.system_time AS savedAt
+      FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY referee_id ORDER BY rowid DESC) AS latest
+        FROM score_events WHERE match_session_id = ?) e
+      JOIN referees r ON r.id = e.referee_id
+      WHERE e.latest = 1
+    `
+      )
+      .all(session.match_session_id) as unknown as Array<
+      RefereeScore & { index: number; savedAt: string }
+    >
   }
 
   private activateSession(
@@ -126,9 +163,8 @@ export class MatchProgressRepository {
     occurredAt: string,
     reason: string
   ): void {
-    if (session.match_status === 'active') return
     if (
-      !['pending', 'completed'].includes(session.match_status) ||
+      !['pending', 'active', 'skipped'].includes(session.match_status) ||
       ['completed', 'archived'].includes(session.competition_status) ||
       session.stage_status === 'completed'
     ) {
@@ -146,9 +182,10 @@ export class MatchProgressRepository {
       .run(session.stage_id)
     database
       .prepare(
-        "UPDATE competitions SET status = 'active', updated_at = ? WHERE id = ? AND status = 'draft'"
+        "UPDATE competitions SET status = 'active', updated_at = ?, resume_session_id = ? WHERE id = ?"
       )
-      .run(occurredAt, session.competition_id)
+      .run(occurredAt, session.match_session_id, session.competition_id)
+    if (session.match_status === 'active') return
     database
       .prepare(
         `
@@ -171,37 +208,59 @@ export class MatchProgressRepository {
     )
   }
 
-  private completeSession(
+  private finishSession(
     database: DatabaseSync,
     session: SessionRow,
-    occurredAt: string,
-    reason: string
+    disposition: AttemptExit,
+    occurredAt: string
   ): void {
-    if (session.match_status === 'completed') return
     if (session.match_status !== 'active') throw new Error('MATCH_STATE_CONFLICT')
+    if (disposition === 'pause') return
+    if (
+      disposition === 'skip' &&
+      database
+        .prepare('SELECT 1 FROM score_events WHERE match_session_id = ? LIMIT 1')
+        .get(session.match_session_id)
+    )
+      throw new Error('MATCH_SKIP_HAS_SCORE')
+    const status = { complete: 'completed', skip: 'skipped', invalidate: 'invalidated' }[
+      disposition
+    ]
     database
-      .prepare("UPDATE match_sessions SET status = 'completed', completed_at = ? WHERE id = ?")
-      .run(occurredAt, session.match_session_id)
+      .prepare(
+        `
+      UPDATE match_sessions SET status = ?, completed_at = ?, invalidated_at = ? WHERE id = ?
+    `
+      )
+      .run(
+        status,
+        disposition !== 'invalidate' ? occurredAt : null,
+        disposition === 'invalidate' ? occurredAt : null,
+        session.match_session_id
+      )
     this.recordTransition(
       database,
       session.match_session_id,
       session.match_status,
-      'completed',
-      reason,
+      status,
+      disposition,
       occurredAt
     )
     this.updateContestantStatus(database, session.contestant_id)
   }
 
   private updateContestantStatus(database: DatabaseSync, contestantId: string): void {
-    const remaining = database
-      .prepare(
-        "SELECT id FROM match_sessions WHERE contestant_id = ? AND status IN ('pending', 'active') LIMIT 1"
-      )
-      .get(contestantId)
     database
-      .prepare('UPDATE contestants SET status = ? WHERE id = ?')
-      .run(remaining ? 'active' : 'completed', contestantId)
+      .prepare(
+        `
+      UPDATE contestants SET status = (
+        SELECT status FROM match_sessions WHERE contestant_id = contestants.id
+        ORDER BY CASE status WHEN 'active' THEN 1 WHEN 'pending' THEN 2
+          WHEN 'completed' THEN 3 WHEN 'skipped' THEN 4 ELSE 5 END LIMIT 1
+      ) WHERE id = ?
+    `
+      )
+      .run(contestantId)
   }
 
   private requireSession(database: DatabaseSync, context: MatchProgressContext): SessionRow {

@@ -5,6 +5,7 @@ import type {
 import type { CompetitionRepository } from '../repositories/competition-repository.mts'
 import { findFirstStage, resolveCompetition } from '../sqlite/competition-context.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
+import { filterResultRoster } from '../sqlite/stage-graph.mts'
 
 export class ExportQuery {
   private readonly connection: SqliteConnection
@@ -42,8 +43,8 @@ export class ExportQuery {
         JOIN contestants p ON p.id = ms.contestant_id
         JOIN competition_groups g ON g.id = p.group_id
         JOIN referees r ON r.id = e.referee_id
-        WHERE g.stage_id = ?
-        ORDER BY g.position, p.position, r.referee_index, e.system_time, e.event_id
+        WHERE g.stage_id = ? AND ms.status NOT IN ('invalidated', 'skipped')
+        ORDER BY g.position, p.position, r.referee_index, e.system_time, e.rowid
       `
         )
         .all(stage.id) as Array<Record<string, string | number>>
@@ -75,7 +76,7 @@ export class ExportQuery {
       const snapshot: CompetitionExportSnapshot = {
         sourceKey: config.id,
         competitionName: config.name,
-        groups: config.groups.map((group) => ({
+        groups: filterResultRoster(database, stage.id, config.groups).map((group) => ({
           name: group.name,
           refCount: group.refCount,
           contestants: group.players.map((contestantName) => ({

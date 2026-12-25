@@ -1,4 +1,4 @@
-export const LATEST_SCHEMA_VERSION = 4
+export const LATEST_SCHEMA_VERSION = 6
 export const DATABASE_APPLICATION_ID = 0x4654454e
 
 export const SCHEMA_SQL = `
@@ -12,6 +12,7 @@ export const SCHEMA_SQL = `
       CHECK (status IN ('draft', 'active', 'completed', 'archived')),
     event_date TEXT,
     location TEXT,
+    resume_session_id TEXT REFERENCES match_sessions(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   ) STRICT;
@@ -44,7 +45,7 @@ export const SCHEMA_SQL = `
     name TEXT NOT NULL,
     position INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
-      CHECK (status IN ('pending', 'active', 'completed', 'invalidated')),
+      CHECK (status IN ('pending', 'active', 'completed', 'skipped', 'invalidated')),
     UNIQUE (group_id, position),
     UNIQUE (group_id, name)
   ) STRICT;
@@ -72,7 +73,7 @@ export const SCHEMA_SQL = `
     contestant_id TEXT NOT NULL REFERENCES contestants(id) ON DELETE CASCADE,
     attempt_number INTEGER NOT NULL DEFAULT 1 CHECK (attempt_number > 0),
     status TEXT NOT NULL DEFAULT 'pending'
-      CHECK (status IN ('pending', 'active', 'completed', 'invalidated')),
+      CHECK (status IN ('pending', 'active', 'completed', 'skipped', 'invalidated')),
     started_at TEXT,
     completed_at TEXT,
     invalidated_at TEXT,
@@ -84,9 +85,9 @@ export const SCHEMA_SQL = `
     id TEXT PRIMARY KEY,
     match_session_id TEXT NOT NULL REFERENCES match_sessions(id) ON DELETE CASCADE,
     from_status TEXT NOT NULL
-      CHECK (from_status IN ('pending', 'active', 'completed', 'invalidated')),
+      CHECK (from_status IN ('pending', 'active', 'completed', 'skipped', 'invalidated')),
     to_status TEXT NOT NULL
-      CHECK (to_status IN ('pending', 'active', 'completed', 'invalidated')),
+      CHECK (to_status IN ('pending', 'active', 'completed', 'skipped', 'invalidated')),
     reason TEXT NOT NULL,
     created_at TEXT NOT NULL
   ) STRICT;

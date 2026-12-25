@@ -2,7 +2,7 @@
   <div class="score-board">
     <div class="header">
       <div class="header-section left">
-        <button class="btn-tool btn-stop" @click="showExitDialog = true">
+        <button class="btn-tool btn-stop" :disabled="interactionBusy" @click="showExitDialog = true">
           <ArrowLeft :size="18" />
           <span>{{ $t('sb_btn_stop') }}</span>
         </button>
@@ -20,27 +20,27 @@
         </div>
 
         <div class="player-navigator">
-          <button class="nav-arrow" :disabled="isContextChanging" @click="manualChange(-1)">
+          <button class="nav-arrow" :title="$t('match_previous_contestant')" :disabled="interactionBusy || !previousPlayer" @click="requestContestantSwitch(previousPlayer.name, 'pause')">
             ◀
           </button>
           <div class="select-wrapper">
             <select
               class="player-select"
               :value="store.currentContext.contestantName"
-              :disabled="isContextChanging"
+              :disabled="interactionBusy || !progressReady"
               @change="onSelectPlayer"
             >
               <option
                 v-for="p in currentGroupPlayers"
-                :key="p"
-                :value="p"
-                :class="{ 'option-scored': store.scoredPlayers.has(p) }"
+                :key="p.name"
+                :value="p.name"
+                :disabled="!canPlay(p)"
               >
-                {{ p }} {{ store.scoredPlayers.has(p) ? '✔' : '' }}
+                {{ p.name }} · {{ $t(`match_attempt_${p.status}`) }}
               </option>
             </select>
           </div>
-          <button class="nav-arrow" :disabled="isContextChanging" @click="manualChange(1)">
+          <button class="nav-arrow" :title="$t('match_following_contestant')" :disabled="interactionBusy || !followingPlayer" @click="requestContestantSwitch(followingPlayer.name, 'pause')">
             ▶
           </button>
         </div>
@@ -65,28 +65,32 @@
           <span>{{ $t('sb_btn_overlay') }}</span>
         </button>
 
-        <button class="btn-tool btn-next" :disabled="isContextChanging" @click="handleNextClick">
+        <button class="btn-tool btn-next" :disabled="interactionBusy || !progressReady" @click="handleNextClick">
           <span class="btn-text">
-            {{ isAllDone ? $t('sb_btn_finish') : '⏭ ' + $t('sb_btn_next') }}
+            {{ isLastUnfinished ? $t('match_finish_group') : $t('match_complete_next') }}
           </span>
-          <span class="shortcut-tag" v-if="settingsStore.appSettings.reset_shortcut && isAutoNext">
+          <kbd class="shortcut-tag" v-if="settingsStore.appSettings.reset_shortcut && isAutoNext">
             {{ settingsStore.appSettings.reset_shortcut }}
-          </span>
+          </kbd>
+        </button>
+
+        <button v-if="isTournament" class="btn-tool" :disabled="interactionBusy || !canSkip" @click="showSkipDialog = true">
+          {{ $t('match_skip_attempt') }}
         </button>
 
         <button
           class="btn-tool btn-zero"
-          :disabled="isContextChanging"
+          :disabled="interactionBusy"
           @click="handleResetOnly"
           :title="$t('sb_btn_zero')"
         >
           <RotateCcw :size="16" />
-          <span
-            class="shortcut-tag warning"
+          <kbd
+            class="shortcut-tag"
             v-if="settingsStore.appSettings.reset_shortcut && !isAutoNext"
           >
             {{ settingsStore.appSettings.reset_shortcut }}
-          </span>
+          </kbd>
         </button>
       </div>
     </div>
@@ -115,8 +119,9 @@
         <Video :size="14" />
         {{ $t(`match_media_${store.matchStatus.media}`) }}
       </span>
-      <code v-if="contextSwitchError || store.matchStatus.errorCode" class="health-error">
-        {{ contextSwitchError || store.matchStatus.errorCode }}
+      <button v-if="!progressReady && !interactionBusy" class="btn-tool" @click="refreshProgress">{{ $t('match_retry_progress') }}</button>
+      <code v-if="contextSwitchError || exitError || store.matchStatus.errorCode" class="health-error">
+        {{ exitError || contextSwitchError || store.matchStatus.errorCode }}
       </code>
     </div>
 
@@ -451,8 +456,11 @@
         <h3>{{ $t('sb_title_end_match') }}</h3>
         <p>{{ $t('sb_msg_end_match') }}</p>
         <div class="modal-actions vertical-actions">
-          <button class="btn-confirm large" @click="confirmStopMatch">
-            {{ $t('sb_btn_save_end') }}
+          <button class="btn-confirm large" @click="finishAttempt('pause')">
+            {{ $t('match_pause_exit') }}
+          </button>
+          <button class="btn-cancel large" @click="finishAttempt('complete')">
+            {{ $t('match_complete_exit') }}
           </button>
           <button class="btn-invalidate large" @click="openInvalidateDialog">
             <Ban :size="16" /> {{ $t('sb_btn_invalidate') }}
@@ -488,7 +496,7 @@
           <button class="btn-cancel" @click="showInvalidateDialog = false">
             {{ $t('btn_cancel') }}
           </button>
-          <button class="btn-confirm warning" @click="confirmInvalidateMatch">
+          <button class="btn-confirm warning" @click="finishAttempt('invalidate')">
             {{ $t('sb_btn_confirm_invalidate') }}
           </button>
         </div>
@@ -522,7 +530,7 @@
 
     <DialogShell
       :open="showAllDoneDialog"
-      :aria-label="$t('sb_title_all_scored')"
+      :aria-label="$t('match_finish_group')"
       width="380px"
       padding="0"
       variant="workbench"
@@ -530,25 +538,21 @@
       @close="showAllDoneDialog = false"
     >
       <div class="modal-content">
-        <h3>{{ $t('sb_title_all_scored') }}</h3>
-        <p>{{ $t('sb_msg_all_scored') }}</p>
-        <p
-          v-if="competitionStore.projectConfig.mode === 'TOURNAMENT'"
-          style="font-size: 0.9rem; color: #aaa"
-        >
-          {{ $t('sb_msg_rejudge') }}
-        </p>
-        <div class="modal-actions vertical-actions">
-          <button class="btn-confirm large" @click="finishMatch">
-            {{ $t('sb_btn_save_exit') }}
-          </button>
-          <button class="btn-cancel large" @click="continueLoopMatch">
-            {{
-              competitionStore.projectConfig.mode === 'FREE'
-                ? $t('sb_btn_cont_add')
-                : $t('sb_btn_cont_start_over')
-            }}
-          </button>
+        <h3>{{ $t('match_finish_group') }}</h3>
+        <p>{{ $t('match_finish_group_message', { name: store.currentContext.contestantName }) }}</p>
+        <div class="modal-actions">
+          <button class="btn-cancel" @click="showAllDoneDialog = false">{{ $t('btn_cancel') }}</button>
+          <button class="btn-confirm" @click="finishAttempt('complete', true)">{{ $t('match_finish_group') }}</button>
+        </div>
+      </div>
+    </DialogShell>
+    <DialogShell :open="showSkipDialog" :aria-label="$t('match_skip_attempt')" width="380px" padding="0" variant="workbench" @close="showSkipDialog = false">
+      <div class="modal-content">
+        <h3>{{ $t('match_skip_attempt') }}</h3>
+        <p>{{ $t('match_skip_message', { name: store.currentContext.contestantName }) }}</p>
+        <div class="modal-actions">
+          <button class="btn-cancel" @click="showSkipDialog = false">{{ $t('btn_cancel') }}</button>
+          <button class="btn-confirm" :disabled="!canSkip" @click="skipAttempt">{{ $t('match_skip_attempt') }}</button>
         </div>
       </div>
     </DialogShell>
@@ -581,12 +585,14 @@ import {
   createSwitchOperationGate,
   resolveTargetMediaInput
 } from '../features/scoring/mediaSwitch.mjs'
+import { canPlay, findGroupAttempt, nextContestant, nextFreeContestantName } from '../features/competitions/progress.mjs'
 import MediaPlayer from './MediaPlayer.vue'
 import ScoreOverlayPanel from './ScoreOverlayPanel.vue'
 import ScoreDisplayModeSwitch from './ScoreDisplayModeSwitch.vue'
 import DialogShell from './DialogShell.vue'
 
-const emit = defineEmits(['stop', 'invalidate'])
+const props = defineProps({ exiting: Boolean, exitError: String })
+const emit = defineEmits(['finish'])
 const store = useMatchStore()
 const competitionStore = useCompetitionStore()
 const deviceStore = useDeviceStore()
@@ -598,6 +604,7 @@ const isAutoNext = ref(true)
 const showResetDialog = ref(false)
 const showZeroDialog = ref(false)
 const showAllDoneDialog = ref(false)
+const showSkipDialog = ref(false)
 const showExitDialog = ref(false)
 const showInvalidateDialog = ref(false)
 const dontAskAgainTemp = ref(false)
@@ -614,12 +621,17 @@ const savingMedia = ref(false)
 const mediaError = ref('')
 const mediaSaved = ref(false)
 const isContextChanging = ref(false)
+const progressReady = ref(false)
+const appendingPlayer = ref(false)
+const resettingScore = ref(false)
+const interactionBusy = computed(() => props.exiting || isContextChanging.value || appendingPlayer.value || resettingScore.value)
 const isRetryingWorker = ref(false)
 const contextSwitchError = ref('')
 const showMediaSwitchDialog = ref(false)
 const showDraftLeaveDialog = ref(false)
 const switchTarget = ref('')
-const pendingDraftTarget = ref('')
+const pendingDraftTarget = ref(null)
+const switchDisposition = ref('pause')
 const pendingSwitch = ref(null)
 const targetBinding = ref(null)
 const targetBindingChoice = ref('existing')
@@ -740,32 +752,45 @@ const saveVideoBinding = async () => {
   }
 }
 
-const currentGroupPlayers = computed(() => {
-  const gName = store.currentContext.groupName
-  const group = competitionStore.activeGroups.find((g) => g.name === gName)
-  return group ? group.players : []
-})
-
-const currentIdx = computed(() =>
-  currentGroupPlayers.value.indexOf(store.currentContext.contestantName)
-)
-const isAllDone = computed(
-  () =>
-    currentGroupPlayers.value.length > 0 &&
-    currentGroupPlayers.value.every((p) => store.scoredPlayers.has(p))
-)
+const isTournament = computed(() => competitionStore.projectConfig.mode === 'TOURNAMENT')
+const currentGroupPlayers = computed(() => progressReady.value ? findGroupAttempt(
+  store.competitionProgress, competitionStore.activeStageId, store.currentContext.groupName,
+  competitionStore.activeAttemptNumber)?.contestants || [] : [])
+const currentIdx = computed(() => currentGroupPlayers.value.findIndex(({ name }) => name === store.currentContext.contestantName))
+const previousPlayer = computed(() => currentGroupPlayers.value.slice(0, Math.max(0, currentIdx.value)).reverse().find(canPlay))
+const followingPlayer = computed(() => currentGroupPlayers.value.slice(currentIdx.value + 1).find(canPlay))
+const nextPlayer = computed(() => nextContestant(currentGroupPlayers.value, store.currentContext.contestantName))
+const isLastUnfinished = computed(() => progressReady.value && isTournament.value && !nextPlayer.value)
+const canSkip = computed(() => progressReady.value && currentIdx.value >= 0 &&
+  !currentGroupPlayers.value[currentIdx.value].hasScore && !store.matchStatus.lastSavedAt)
 let removeShortcutListener = () => {}
+let removeOverlayActionListener = () => {}
+let unmounted = false
+
+const refreshProgress = async () => {
+  try {
+    await store.fetchProgress()
+    progressReady.value = true
+    contextSwitchError.value = ''
+  } catch (error) {
+    console.error('Read match progress failed:', error)
+    progressReady.value = false
+    contextSwitchError.value = t('match_progress_error')
+  }
+}
 
 // 执行快捷键动作
-const executeShortcutAction = () => {
-  if (isContextChanging.value) return
-  console.log('Shortcut triggered! Auto mode:', isAutoNext.value)
-  if (isAutoNext.value) {
+const runScoringAction = (action) => {
+  if (interactionBusy.value || showExitDialog.value || showSkipDialog.value ||
+    showAllDoneDialog.value || showZeroDialog.value || showInvalidateDialog.value || showDraftLeaveDialog.value) return
+  if (action === 'next') {
     handleNextClick()
   } else {
     handleResetOnly()
   }
 }
+
+const executeShortcutAction = () => runScoringAction(isAutoNext.value ? 'next' : 'reset')
 
 // 封装注册逻辑
 const registerShortcut = async (shortcut) => {
@@ -779,22 +804,19 @@ const registerShortcut = async (shortcut) => {
 onMounted(async () => {
   await settingsStore.fetchSettings()
 
-  if (store.currentContext.groupName) {
-    if (!store.currentContext.contestantName && currentGroupPlayers.value.length > 0) {
-      await requestContestantSwitch(currentGroupPlayers.value[0])
-    }
-    await store.fetchScoredPlayers(store.currentContext.groupName)
-    initResumeState()
-  }
+  await refreshProgress()
+  if (unmounted) return
 
   // 1. 初始注册
   const initialShortcut = settingsStore.appSettings.reset_shortcut || 'Ctrl+G'
   await registerShortcut(initialShortcut)
+  if (unmounted) return
 
   // 监听触发
   if (window.ftEngine?.shortcuts) {
     removeShortcutListener = window.ftEngine.shortcuts.onTriggered(executeShortcutAction)
   }
+  if (window.ftEngine?.overlay) removeOverlayActionListener = window.ftEngine.overlay.onScoreAction(runScoringAction)
 
   window.addEventListener('keydown', handleGlobalKeydown)
 })
@@ -810,8 +832,10 @@ watch(
 )
 
 onUnmounted(() => {
+  unmounted = true
   switchOperationGate.cancel()
   window.removeEventListener('keydown', handleGlobalKeydown)
+  removeOverlayActionListener()
 
   if (window.ftEngine) {
     // 2. 退出时注销
@@ -819,46 +843,32 @@ onUnmounted(() => {
     removeShortcutListener()
     window.ftEngine.overlay.close()
   }
-  if (store.matchActive) void store.stopMatch()
 })
 
-// ... (以下逻辑保持不变)
-
-const initResumeState = async () => {
-  if (isAllDone.value) {
-    if (competitionStore.projectConfig.mode === 'FREE') {
-      if (currentIdx.value === -1 && currentGroupPlayers.value.length > 0) {
-        store.currentContext.contestantName =
-          currentGroupPlayers.value[currentGroupPlayers.value.length - 1]
-      }
-      await changePlayer(1)
-    } else {
-      showAllDoneDialog.value = true
-    }
-  } else {
-    const currentName = store.currentContext.contestantName
-    if (currentName && !store.scoredPlayers.has(currentName)) {
-      return
-    }
-    const unscored = findNextUnscoredPlayer()
-    if (unscored && unscored !== store.currentContext.contestantName) {
-      await requestContestantSwitch(unscored)
-    }
-  }
-}
-
-const handleNextClick = () => {
-  if (isContextChanging.value) return
-  const nextPlayer = findNextUnscoredPlayer()
-  if (nextPlayer) {
-    void requestContestantSwitch(nextPlayer)
+const handleNextClick = async () => {
+  if (interactionBusy.value || !progressReady.value) return
+  if (nextPlayer.value) {
+    await requestContestantSwitch(nextPlayer.value.name, 'complete')
     return
   }
-  if (competitionStore.projectConfig.mode === 'FREE') {
-    void changePlayer(1)
-  } else {
+  if (isTournament.value) {
     showAllDoneDialog.value = true
+    return
   }
+  const groupName = store.currentContext.groupName
+  const name = nextFreeContestantName(currentGroupPlayers.value.map((player) => player.name))
+  appendingPlayer.value = true
+  try {
+    await competitionStore.appendFreeContestant(groupName, name)
+    await refreshProgress()
+  } catch (error) {
+    console.error('Add free scoring contestant failed:', error)
+    contextSwitchError.value = t('match_progress_error')
+    return
+  } finally {
+    appendingPlayer.value = false
+  }
+  if (progressReady.value) await requestContestantSwitch(name, 'complete')
 }
 
 const confirmSmartNext = async () => {
@@ -876,38 +886,12 @@ const cancelPendingSwitch = () => {
   isContextChanging.value = false
 }
 
-const findNextUnscoredPlayer = () => {
-  const players = currentGroupPlayers.value
-  const len = players.length
-  if (len === 0) return null
-  for (let i = 1; i < len; i++) {
-    const idx = (currentIdx.value + i) % len
-    const pName = players[idx]
-    if (!store.scoredPlayers.has(pName)) return pName
-  }
-  return null
-}
-
-const continueLoopMatch = async () => {
+const finishAttempt = (action, continueSetup = false) => {
+  if (interactionBusy.value) return
   showAllDoneDialog.value = false
-  if (competitionStore.projectConfig.mode === 'FREE') {
-    await changePlayer(1)
-  } else {
-    const firstPlayer = currentGroupPlayers.value[0]
-    if (firstPlayer) {
-      await requestContestantSwitch(firstPlayer)
-    }
-  }
-}
-
-const finishMatch = () => {
-  showAllDoneDialog.value = false
-  emit('stop')
-}
-
-const confirmStopMatch = () => {
   showExitDialog.value = false
-  emit('stop')
+  showInvalidateDialog.value = false
+  emit('finish', action, continueSetup)
 }
 
 const openInvalidateDialog = () => {
@@ -915,38 +899,11 @@ const openInvalidateDialog = () => {
   showInvalidateDialog.value = true
 }
 
-const confirmInvalidateMatch = () => {
-  showInvalidateDialog.value = false
-  emit('invalidate')
-}
-
-const changePlayer = async (delta) => {
-  const groupName = store.currentContext.groupName
-  const group = competitionStore.activeGroups.find((g) => g.name === groupName)
-  if (!group || !group.players) return
-  const baseIndex = currentIdx.value === -1 ? (delta > 0 ? -1 : 0) : currentIdx.value
-  const nextIdx = baseIndex + delta
-  if (nextIdx >= group.players.length) {
-    if (competitionStore.projectConfig.mode === 'FREE') {
-      const newPlayerName = `Player ${group.players.length + 1}`
-      try {
-        await competitionStore.appendFreeContestant(groupName, newPlayerName)
-        await requestContestantSwitch(newPlayerName)
-      } catch (error) {
-        contextSwitchError.value =
-          error && typeof error === 'object' && typeof error.code === 'string'
-            ? error.code
-            : 'MATCH_CONTEXT_INVALID'
-        console.error('Append free contestant failed:', error)
-      }
-    }
-  } else if (nextIdx < 0) {
-    const target = group.players[group.players.length - 1]
-    await requestContestantSwitch(target)
-  } else {
-    const target = group.players[nextIdx]
-    await requestContestantSwitch(target)
-  }
+const skipAttempt = async () => {
+  showSkipDialog.value = false
+  if (!canSkip.value || interactionBusy.value) return
+  if (nextPlayer.value) await requestContestantSwitch(nextPlayer.value.name, 'skip')
+  else finishAttempt('skip', true)
 }
 
 const hasUnsavedVideoDraft = () =>
@@ -954,11 +911,12 @@ const hasUnsavedVideoDraft = () =>
   presentationMode.value === 'video' &&
   videoUrl.value.trim() !== (currentBinding.value?.canonical_url || '')
 
-const requestContestantSwitch = async (name) => {
-  if (isContextChanging.value || !name || name === store.currentContext.contestantName) return false
+const requestContestantSwitch = async (name, disposition) => {
+  const target = currentGroupPlayers.value.find((player) => player.name === name)
+  if (interactionBusy.value || !target || !canPlay(target) || name === store.currentContext.contestantName) return false
   if (hasUnsavedVideoDraft()) {
     switchPhase.value = 'checking_current_draft'
-    pendingDraftTarget.value = name
+    pendingDraftTarget.value = { name, disposition }
     showDraftLeaveDialog.value = true
     return false
   }
@@ -970,12 +928,13 @@ const requestContestantSwitch = async (name) => {
     const binding = await store.getMediaBinding(store.currentContext.groupName, name)
     if (!switchOperationGate.isCurrent(token)) return false
     if (!showVideoWorkspace.value) {
-      pendingSwitch.value = { target: name, binding, progressMode: 'reset' }
+      pendingSwitch.value = { target: name, binding, progressMode: 'reset', disposition }
       await openCompletionForPendingSwitch()
       return true
     }
     switchPhase.value = 'choosing_target_binding'
     switchTarget.value = name
+    switchDisposition.value = disposition
     targetBinding.value = binding
     targetBindingChoice.value = binding ? 'existing' : 'update'
     targetVideoUrl.value = binding?.canonical_url || ''
@@ -1027,7 +986,7 @@ const parseTargetDraft = async () => {
 }
 
 const openCompletionForPendingSwitch = async () => {
-  if (settingsStore.appSettings.suppress_reset_confirm) {
+  if (pendingSwitch.value?.disposition !== 'complete' || settingsStore.appSettings.suppress_reset_confirm) {
     await commitPendingSwitch()
   } else {
     switchPhase.value = 'confirming_completion'
@@ -1038,7 +997,7 @@ const openCompletionForPendingSwitch = async () => {
 
 const confirmTargetWithoutMedia = async () => {
   showMediaSwitchDialog.value = false
-  pendingSwitch.value = { target: switchTarget.value, binding: null, progressMode: 'reset' }
+  pendingSwitch.value = { target: switchTarget.value, binding: null, progressMode: 'reset', disposition: switchDisposition.value }
   await openCompletionForPendingSwitch()
 }
 
@@ -1071,7 +1030,8 @@ const confirmTargetMedia = async () => {
     pendingSwitch.value = {
       target: switchTarget.value,
       binding,
-      progressMode: targetProgressMode.value
+      progressMode: targetProgressMode.value,
+      disposition: switchDisposition.value
     }
     switchPhase.value = 'choosing_progress'
     await openCompletionForPendingSwitch()
@@ -1091,15 +1051,14 @@ const commitPendingSwitch = async () => {
   }
   try {
     switchPhase.value = 'switching_context'
-    const previous = store.currentContext.contestantName
     await store.transitionMatchContext(
       store.currentContext.groupName,
       pending.target,
       pending.binding,
-      pending.progressMode
+      pending.progressMode,
+      pending.disposition
     )
-    store.broadcastPlayerScored(previous)
-    contextSwitchError.value = ''
+    await refreshProgress()
     pendingSwitch.value = null
     switchOperationGate.finish(activeSwitchToken)
     activeSwitchToken = null
@@ -1109,6 +1068,7 @@ const commitPendingSwitch = async () => {
     return true
   } catch (error) {
     contextSwitchError.value =
+      String(error?.message).includes('MATCH_SKIP_HAS_SCORE') ? t('match_skip_has_score') :
       error && typeof error === 'object' && typeof error.code === 'string'
         ? error.code
         : 'MATCH_CONTEXT_INVALID'
@@ -1124,7 +1084,7 @@ const commitPendingSwitch = async () => {
 
 const cancelDraftLeave = () => {
   showDraftLeaveDialog.value = false
-  pendingDraftTarget.value = ''
+  pendingDraftTarget.value = null
   switchPhase.value = 'idle'
 }
 
@@ -1132,8 +1092,8 @@ const discardDraftAndContinueSwitch = async () => {
   const target = pendingDraftTarget.value
   showDraftLeaveDialog.value = false
   showWindowSelector.value = false
-  pendingDraftTarget.value = ''
-  await requestContestantSwitch(target)
+  pendingDraftTarget.value = null
+  if (target) await requestContestantSwitch(target.name, target.disposition)
 }
 
 const saveDraftAndContinueSwitch = async () => {
@@ -1141,12 +1101,12 @@ const saveDraftAndContinueSwitch = async () => {
   const target = pendingDraftTarget.value
   showDraftLeaveDialog.value = false
   showWindowSelector.value = false
-  pendingDraftTarget.value = ''
-  await requestContestantSwitch(target)
+  pendingDraftTarget.value = null
+  if (target) await requestContestantSwitch(target.name, target.disposition)
 }
 
 const handleResetOnly = () => {
-  if (isContextChanging.value) return
+  if (interactionBusy.value) return
   if (settingsStore.appSettings.suppress_zero_confirm) {
     confirmZeroReset()
   } else {
@@ -1160,17 +1120,23 @@ const confirmZeroReset = async () => {
     settingsStore.updateSetting('suppress_zero_confirm', true)
   }
   showZeroDialog.value = false
-  await store.resetAll()
-}
-
-const manualChange = async (delta) => {
-  await changePlayer(delta)
+  resettingScore.value = true
+  try {
+    await store.resetAll()
+    await refreshProgress()
+  } catch (error) {
+    console.error('Reset score failed:', error)
+    contextSwitchError.value = t('match_reset_failed')
+  } finally {
+    resettingScore.value = false
+  }
 }
 
 const onSelectPlayer = async (event) => {
   const select = event.currentTarget
-  const switched = await requestContestantSwitch(select.value)
-  if (!switched) select.value = store.currentContext.contestantName
+  const target = select.value
+  select.value = store.currentContext.contestantName
+  await requestContestantSwitch(target, 'pause')
 }
 
 const handleGlobalKeydown = (e) => {
@@ -1189,11 +1155,7 @@ const handleGlobalKeydown = (e) => {
     keyPressed === keyPart
   ) {
     e.preventDefault()
-    if (isAutoNext.value) {
-      handleNextClick()
-    } else {
-      handleResetOnly()
-    }
+    if (!e.repeat) executeShortcutAction()
   }
 }
 
@@ -1266,42 +1228,41 @@ const confirmOverlay = async () => {
   flex-direction: column;
   background: var(--workbench-bg);
   color: var(--workbench-text);
+  container-type: inline-size;
 }
 .header {
-  height: 72px;
+  min-height: 72px;
   background: var(--workbench-bg);
   border-bottom: 1px solid var(--workbench-border-subtle);
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 20px;
+  padding: 10px 20px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
   flex-shrink: 0;
-  gap: 20px;
+  gap: 10px 18px;
 }
 .header-section {
   display: flex;
   align-items: center;
   height: 100%;
 }
-.header-section.left {
-  width: 120px;
-}
 .header-section.center {
-  flex: 1;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 15px;
   min-width: 0;
 }
 .header-section.right {
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 12px;
 }
 .match-context-label {
-  min-width: 120px;
+  flex: 0 1 auto;
+  min-width: 90px;
   max-width: 220px;
   padding-right: 15px;
-  border-right: 1px solid #444;
+  border-right: 1px solid var(--workbench-border);
   overflow: hidden;
 }
 .stage-attempt-label {
@@ -1316,6 +1277,7 @@ const confirmOverlay = async () => {
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  span:last-child,
   .context-separator {
     flex: 0 0 auto;
     color: var(--workbench-muted);
@@ -1323,7 +1285,7 @@ const confirmOverlay = async () => {
 }
 .group-label {
   margin-top: 3px;
-  color: #aaa;
+  color: var(--workbench-muted-strong);
   font-size: 0.84rem;
   white-space: nowrap;
   overflow: hidden;
@@ -1429,16 +1391,13 @@ const confirmOverlay = async () => {
 }
 .btn-stop {
   background: transparent;
-  border: 1px solid #444;
-  color: #aaa;
-  &:hover {
-    color: #fff;
-    border-color: #666;
-    background: #333;
-  }
+  border-color: var(--workbench-border);
+  color: var(--workbench-text);
 }
 .player-navigator {
   display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   background: var(--workbench-input);
   border-radius: 6px;
@@ -1450,7 +1409,7 @@ const confirmOverlay = async () => {
   background: transparent;
   border: none;
   color: var(--workbench-muted-strong);
-  width: 30px;
+  flex: 0 0 30px;
   height: 100%;
   cursor: pointer;
   border-radius: 4px;
@@ -1461,6 +1420,7 @@ const confirmOverlay = async () => {
 }
 .select-wrapper {
   position: relative;
+  min-width: 0;
   margin: 0 5px;
 }
 .player-select {
@@ -1473,14 +1433,23 @@ const confirmOverlay = async () => {
   outline: none;
   appearance: none;
   cursor: pointer;
-  min-width: 120px;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
   padding: 0 10px;
   option {
     background: var(--workbench-surface-raised);
     color: var(--workbench-text);
   }
-  option.option-scored {
-    color: var(--workbench-success);
+}
+
+@container (max-width: 1120px) {
+  .header {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .header-section.right {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
   }
 }
 .btn-auto {
@@ -1542,22 +1511,12 @@ const confirmOverlay = async () => {
   }
 }
 .shortcut-tag {
-  position: absolute;
-  top: -8px;
-  right: -5px;
   font-size: 0.65rem;
-  background: #111;
-  color: #aaa;
-  border: 1px solid #444;
+  color: inherit;
+  border: 1px solid currentColor;
   padding: 1px 4px;
   border-radius: 3px;
   white-space: nowrap;
-  pointer-events: none;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
-  &.warning {
-    border-color: #c0392b;
-    color: #e74c3c;
-  }
 }
 .panels-container {
   flex: 1;

@@ -181,7 +181,7 @@ export class StageRepository {
         FROM match_sessions ms
         JOIN contestants p ON p.id = ms.contestant_id
         JOIN competition_groups g ON g.id = p.group_id
-        WHERE g.stage_id = ? AND ms.status NOT IN ('completed', 'invalidated')
+        WHERE g.stage_id = ? AND ms.status IN ('pending', 'active')
         LIMIT 1
       `
       )

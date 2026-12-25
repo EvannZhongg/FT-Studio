@@ -3,6 +3,34 @@ import type { CompetitionGroupConfig } from './competition.mts'
 export type CompetitionStatus = 'draft' | 'active' | 'completed' | 'archived'
 export type StageStatus = 'draft' | 'active' | 'completed'
 
+export type AttemptStatus = 'pending' | 'active' | 'completed' | 'skipped' | 'invalidated'
+export type AttemptExit = 'pause' | 'complete' | 'skip' | 'invalidate'
+
+export interface AttemptContext {
+  stageId: string
+  groupName: string
+  contestantName: string
+  attemptNumber: number
+}
+
+export interface ContestantAttempt {
+  name: string
+  status: AttemptStatus
+  hasScore: boolean
+}
+
+export interface GroupAttempt {
+  stageId: string
+  groupName: string
+  attemptNumber: number
+  contestants: ContestantAttempt[]
+}
+
+export interface CompetitionProgress {
+  lastContext: AttemptContext | null
+  attempts: GroupAttempt[]
+}
+
 export interface CompetitionStageConfig {
   id: string
   competitionId: string

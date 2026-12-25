@@ -89,18 +89,17 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
       return platformWorkerManager.request(method, params, timeoutMs)
     },
     persistEvent: (input) => localData.requireDatabase().appendMatchScoreEvent(input),
-    activateContext: (context, occurredAt) => {
-      localData.requireDatabase().activateMatchSession(context, occurredAt)
+    activateContext: (context, occurredAt, referees) => {
+      localData.requireDatabase().activateMatchSession(context, occurredAt, referees)
     },
-    transitionContext: (current, next, occurredAt) => {
-      localData.requireDatabase().transitionMatchSession(current, next, occurredAt)
+    transitionContext: (current, next, disposition, occurredAt) => {
+      localData.requireDatabase().transitionMatchSession(current, next, disposition, occurredAt)
     },
-    completeContext: (context, occurredAt) => {
-      localData.requireDatabase().completeMatchSession(context, occurredAt)
+    finishContext: (context, disposition, occurredAt) => {
+      localData.requireDatabase().finishMatchSession(context, disposition, occurredAt)
     },
-    invalidateContext: (context, occurredAt) => {
-      localData.requireDatabase().invalidateMatchSession(context, occurredAt)
-    },
+    readScores: (context) => localData.requireDatabase().readMatchScores(context),
+    resetScores: (...args) => localData.requireDatabase().resetMatchScores(...args),
     validateContext: (...args) => localData.getDatabase()?.hasMatchContext(...args) ?? false,
     replaceMediaBinding: (...args) => localData.getDatabase()?.replaceMediaBinding(...args) ?? null,
     getMediaBinding: (...args) => localData.getDatabase()?.getMediaBinding(...args) ?? null,

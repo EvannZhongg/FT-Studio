@@ -10,7 +10,8 @@
 
     <p v-if="setupNotice" class="setup-notice" role="status">{{ setupNotice }}</p>
 
-    <div class="steps-header">
+    <p v-if="currentStep === 0" role="status">{{ $t('competition_loading') }}</p>
+    <div v-else class="steps-header">
       <div :class="['step', { active: currentStep >= 1 }]">{{ $t('wiz_step_proj') }}</div>
       <template v-if="form.mode === 'TOURNAMENT'">
         <div class="divider"></div>
@@ -64,7 +65,7 @@
     <div v-if="currentStep === 2 && form.mode === 'TOURNAMENT'" class="step-content stage-manager">
       <div class="section-heading">
         <h2>{{ $t('wiz_s2_title') }}</h2>
-        <button v-if="currentEditStage?.status === 'active'" class="btn-complete-stage" type="button" @click="completeCurrentStage">
+        <button v-if="currentEditStage?.status === 'active'" class="btn-complete-stage" type="button" :disabled="stageHasUnfinished || isCompletingStage" :title="stageHasUnfinished ? $t('msg_stage_complete_fail') : undefined" @click="requestStageCompletion">
           <Check :size="15" /> {{ $t('btn_complete_stage') }}
         </button>
       </div>
@@ -125,7 +126,7 @@
       <p v-if="setupError" class="setup-error" role="alert">{{ setupError }}</p>
       <div class="actions">
         <button class="btn-secondary" @click="goToStep(1)">{{ $t('btn_back') }}</button>
-        <button class="btn-primary" :disabled="isSavingStages" @click="handleStep2Next">{{ isSavingStages ? $t('status_saving') : $t('btn_save_next') }}</button>
+        <button class="btn-primary" :disabled="isSavingStages || !runnableStages.length" @click="handleStep2Next">{{ isSavingStages ? $t('status_saving') : $t(canEditStageStructure ? 'btn_save_next' : 'btn_next') }}</button>
       </div>
     </div>
 
@@ -134,8 +135,17 @@
         <h2>{{ $t('wiz_step_prefix') }} {{ form.mode === 'FREE' ? 2 : 3 }}: {{ $t('wiz_s3_title') }}</h2>
         <div v-if="form.mode === 'TOURNAMENT'" class="run-context-selectors">
           <label><span>{{ $t('wiz_target_stage') }}</span><select v-model="selectedStageIdToRun" @change="handleRunStageChange"><option v-for="stage in runnableStages" :key="stage.id" :value="stage.id">{{ stage.name }}</option></select></label>
-          <label><span>{{ $t('wiz_target_group') }}</span><select v-model="selectedGroupNameToRun" @change="refreshBindingSlots"><option v-for="group in selectedStageToRun?.groups || []" :key="group.name" :value="group.name">{{ group.name }} ({{ group.refCount }} {{ $t('wiz_suffix_refs') }})</option></select></label>
-          <label><span>{{ $t('wiz_target_attempt') }}</span><select v-model.number="selectedAttemptToRun"><option v-for="attempt in attemptOptions" :key="attempt" :value="attempt">{{ $t('attempt_label', { number: attempt }) }}</option></select></label>
+          <label><span>{{ $t('wiz_target_group') }}</span><select v-model="selectedGroupNameToRun" @change="refreshRunSelection"><option v-for="group in selectedStageToRun?.groups || []" :key="group.name" :value="group.name">{{ group.name }} ({{ group.refCount }} {{ $t('wiz_suffix_refs') }})</option></select></label>
+          <label><span>{{ $t('wiz_target_attempt') }}</span><select v-model.number="selectedAttemptToRun" @change="selectDefaultContestant()"><option v-for="attempt in attemptOptions" :key="attempt" :value="attempt">{{ $t('attempt_label', { number: attempt }) }}</option></select></label>
+          <label>
+            <span>{{ $t('match_start_contestant') }}</span>
+            <select v-model="selectedContestantNameToRun">
+              <option disabled value="">{{ $t('match_select_contestant') }}</option>
+              <option v-for="player in selectedContestants" :key="player.name" :value="player.name" :disabled="!canPlay(player)">
+                {{ player.name }} · {{ $t(`match_attempt_${player.status}`) }}
+              </option>
+            </select>
+          </label>
         </div>
         <div class="scan-controls">
           <span v-if="isScanning" class="status scanning">{{ $t('status_scanning') }}</span>
@@ -201,11 +211,23 @@
       </div>
 
       <p v-if="setupError" class="setup-error" role="alert">{{ setupError }}</p>
+      <p v-else-if="form.mode === 'TOURNAMENT' && !selectedContestants.some(canPlay)" class="setup-notice" role="status">{{ $t('match_group_finished') }}</p>
       <div class="actions">
         <button class="btn-secondary" @click="goToStep(form.mode === 'FREE' ? 1 : 2)">{{ $t('btn_back') }}</button>
-        <button class="btn-success" :disabled="!canStartMatch" @click="finishSetup">{{ $t('btn_start') }}</button>
+        <button class="btn-success" :disabled="!canStartMatch" @click="finishSetup">{{ $t(selectedRunContestant?.status === 'active' ? 'home_btn_continue' : 'btn_start') }}</button>
       </div>
     </div>
+
+    <AppDialog
+      :open="showStageCompletion"
+      :title="$t('btn_complete_stage')"
+      :message="$t('match_confirm_stage_completion')"
+      :confirm-text="$t('btn_complete_stage')"
+      :cancel-text="$t('btn_cancel')"
+      :busy="isCompletingStage"
+      @confirm="completeCurrentStage"
+      @cancel="showStageCompletion = false"
+    />
 
     <DialogShell
       :open="isConnecting"
@@ -228,14 +250,11 @@
           </div>
         </div>
         <div class="dialog-actions">
-          <div v-if="showForceEntry">
-            <p class="warn">{{ $t('msg_timeout') }}</p>
-            <button class="btn-secondary" @click="cancelConnect">{{ $t('btn_cancel') }}</button>
-            <button class="btn-primary" @click="confirmForceEnter">{{ $t('btn_force') }}</button>
-          </div>
-          <div v-else>
-            <p>{{ $t('status_waiting') }}...</p>
-          </div>
+          <p v-if="setupError" class="warn" role="alert">{{ setupError }}</p>
+          <p v-else-if="showForceEntry" class="warn">{{ $t('msg_timeout') }}</p>
+          <p v-else>{{ $t('status_waiting') }}...</p>
+          <button class="btn-secondary" :disabled="isEntering || isCancelling" @click="cancelConnect">{{ $t('btn_cancel') }}</button>
+          <button v-if="showForceEntry" class="btn-primary" :disabled="isEntering || isCancelling" @click="enterScoring">{{ $t(setupError ? 'btn_retry_match_enter' : 'btn_force') }}</button>
         </div>
       </div>
     </DialogShell>
@@ -373,6 +392,8 @@ import { useSettingsStore } from '../stores/settingsStore'
 import { Check, ChevronDown, ChevronUp, Plus, RotateCcw, Tag, Trash2, Upload } from 'lucide-vue-next'
 import { read, utils } from 'xlsx'
 import { useI18n } from 'vue-i18n'
+import { onBeforeRouteLeave } from 'vue-router'
+import { canPlay, findGroupAttempt, getRunContext, isUnfinished, nextFreeContestantName } from '../features/competitions/progress.mjs'
 import {
   clampAttempt,
   createFreeModeStageInput,
@@ -381,6 +402,7 @@ import {
   toStageInput
 } from '../features/competitions/stageDrafts.mjs'
 import DialogShell from './DialogShell.vue'
+import AppDialog from './AppDialog.vue'
 
 const { t } = useI18n()
 const emit = defineEmits(['cancel', 'finished'])
@@ -388,7 +410,7 @@ const store = useCompetitionStore()
 const deviceStore = useDeviceStore()
 const matchStore = useMatchStore()
 const settingsStore = useSettingsStore()
-const currentStep = ref(1)
+const currentStep = ref(store.projectConfig.createdAt ? 0 : 1)
 const isScanning = ref(false)
 const isRetryingWorker = ref(false)
 const workerRetryAvailable = ref(false)
@@ -400,22 +422,37 @@ const currentEditGroup = ref(null)
 const selectedStageIdToRun = ref('')
 const selectedGroupNameToRun = ref('')
 const selectedAttemptToRun = ref(1)
+const selectedContestantNameToRun = ref('')
 const bindings = ref([])
 const isConnecting = ref(false)
+const isPreparing = ref(false)
+const isEntering = ref(false)
+const isCancelling = ref(false)
+let connectionCancelled = false
 const showForceEntry = ref(false)
 const isSavingStages = ref(false)
+const isCompletingStage = ref(false)
+const showStageCompletion = ref(false)
 const setupError = ref('')
 const setupNotice = ref('')
-let connectTimer = null
 const isResuming = computed(() => !!store.projectConfig.createdAt)
 const currentStageIndex = computed(() => stageDrafts.value.findIndex(stage => stage.id === currentEditStage.value?.id))
 const canEditStageStructure = computed(() => stageDrafts.value.length > 0 && stageDrafts.value.every(stage => stage.status === 'draft'))
 const canEditCurrentStage = computed(() => canEditStageStructure.value && currentEditStage.value?.status === 'draft')
-const runnableStages = computed(() => stageDrafts.value.filter(stage => stage.status !== 'completed'))
+const activeStage = computed(() => stageDrafts.value.find(stage => stage.status === 'active'))
+const runnableStages = computed(() => activeStage.value ? [activeStage.value] : stageDrafts.value.filter(stage => stage.status === 'draft'))
+const currentStageAttempts = computed(() => matchStore.competitionProgress.attempts.filter(({ stageId }) => stageId === currentEditStage.value?.id))
+const stageHasUnfinished = computed(() => !currentStageAttempts.value.length ||
+  currentStageAttempts.value.some(({ contestants }) => contestants.some(isUnfinished)))
 const selectedStageToRun = computed(() => stageDrafts.value.find(stage => stage.id === selectedStageIdToRun.value))
 const selectedGroupToRun = computed(() => selectedStageToRun.value?.groups.find(group => group.name === selectedGroupNameToRun.value))
 const attemptOptions = computed(() => Array.from({ length: selectedStageToRun.value?.attempts || 1 }, (_, index) => index + 1))
-const canStartMatch = computed(() => Boolean(selectedStageToRun.value && selectedGroupToRun.value?.players?.length) && !isConnecting.value)
+const selectedContestants = computed(() => findGroupAttempt(matchStore.competitionProgress, selectedStageIdToRun.value,
+  selectedGroupNameToRun.value, selectedAttemptToRun.value)?.contestants || [])
+const selectedRunContestant = computed(() => selectedContestants.value.find(({ name }) => name === selectedContestantNameToRun.value))
+const canStartMatch = computed(() => Boolean(selectedStageToRun.value && selectedGroupToRun.value &&
+  (form.mode === 'FREE' || (selectedRunContestant.value && canPlay(selectedRunContestant.value)))) &&
+  !isConnecting.value && !isPreparing.value && !isCancelling.value)
 
 const goToStep = (step) => {
   setupError.value = ''
@@ -442,14 +479,33 @@ onMounted(async () => {
   if (isResuming.value) {
     form.projectName = store.projectConfig.name
     form.mode = store.projectConfig.mode
-    await loadStageDrafts()
-    if (form.mode === 'FREE') {
-      form.refCount = stageDrafts.value[0]?.groups?.[0]?.refCount || 1
+    try {
+      await loadStageDrafts()
+      if (form.mode === 'FREE') form.refCount = stageDrafts.value[0]?.groups?.[0]?.refCount || 1
+      const progress = await matchStore.fetchProgress()
+      currentStep.value = 1
+      if (progress.lastContext) {
+        const context = getRunContext(progress, stageDrafts.value)
+        if (context || form.mode === 'FREE') await openRunSetup(context, progress)
+        else {
+          selectStageForEditing(activeStage.value || stageDrafts.value[0])
+          currentStep.value = 2
+        }
+      }
+    } catch (error) {
+      console.error('Load competition progress failed:', error)
+      currentStep.value = 1
+      setupError.value = t('match_progress_error')
     }
-    currentStep.value = 1
   }
   // 确保配置已加载，以便读取 device_remarks
   await settingsStore.fetchSettings()
+})
+
+onBeforeRouteLeave(async () => {
+  if (isEntering.value) return false
+  if (isConnecting.value) return cancelConnect()
+  return !isCancelling.value
 })
 
 const loadStageDrafts = async (preferredStageId = '') => {
@@ -530,13 +586,7 @@ const setupFreeMode = async () => {
     await store.updateProjectDetails(form.projectName, 'FREE', stageInput.groups)
   }
   await loadStageDrafts(stage.id)
-  const target = stageDrafts.value[0]
-  selectedStageIdToRun.value = target?.id || ''
-  selectedGroupNameToRun.value = 'Free Mode'
-  selectedAttemptToRun.value = 1
-  refreshBindingSlots()
-  currentStep.value = 3
-  if (scannedDevices.value.length === 0) void startScan(false)
+  await openRunSetup()
 }
 
 const addNewStage = async () => {
@@ -613,13 +663,9 @@ const handleStep2Next = async () => {
   setupError.value = ''
   isSavingStages.value = true
   try {
-    await saveStageDrafts()
+    if (canEditStageStructure.value) await saveStageDrafts()
     await loadStageDrafts(currentEditStage.value?.id)
-    const target = stageDrafts.value.find(stage => stage.status === 'active') || runnableStages.value[0]
-    selectedStageIdToRun.value = target?.id || ''
-    handleRunStageChange()
-    currentStep.value = 3
-    if (scannedDevices.value.length === 0) void startScan(false)
+    await openRunSetup()
   } catch (error) {
     console.error('Save Stage configuration failed:', error)
     setupError.value = t('msg_stage_save_fail')
@@ -628,25 +674,62 @@ const handleStep2Next = async () => {
   }
 }
 
+const requestStageCompletion = () => {
+  if (currentStageAttempts.value.some(({ contestants }) => contestants.some(({ status }) => status === 'skipped'))) {
+    showStageCompletion.value = true
+  } else void completeCurrentStage()
+}
+
 const completeCurrentStage = async () => {
-  if (!currentEditStage.value) return
+  if (!currentEditStage.value || stageHasUnfinished.value || isCompletingStage.value) return
+  isCompletingStage.value = true
   setupError.value = ''
   try {
     const stageId = currentEditStage.value.id
     await store.completeStage(stageId)
+    showStageCompletion.value = false
     await loadStageDrafts(stageId)
+    await matchStore.fetchProgress()
   } catch (error) {
     console.error('Complete Stage failed:', error)
     setupError.value = t('msg_stage_complete_fail')
+    showStageCompletion.value = false
+  } finally {
+    isCompletingStage.value = false
   }
 }
 
 // --- Step 3 Logic ---
+const openRunSetup = async (context, previousProgress) => {
+  const progress = previousProgress || await matchStore.fetchProgress()
+  const target = context || getRunContext(progress, stageDrafts.value)
+  const stage = runnableStages.value.find(({ id }) => id === target?.stageId) || runnableStages.value[0]
+  if (!stage) return
+  selectedStageIdToRun.value = stage.id
+  selectedGroupNameToRun.value = target?.groupName || stage.groups[0]?.name || ''
+  selectedAttemptToRun.value = target?.attemptNumber || 1
+  refreshBindingSlots()
+  selectDefaultContestant(target?.contestantName)
+  currentStep.value = 3
+  if (scannedDevices.value.length === 0) void startScan(false)
+}
+
 const handleRunStageChange = () => {
   const stage = selectedStageToRun.value
   selectedGroupNameToRun.value = stage?.groups?.[0]?.name || ''
   selectedAttemptToRun.value = clampAttempt(selectedAttemptToRun.value, stage?.attempts)
+  refreshRunSelection()
+}
+
+const selectDefaultContestant = (preferred) => {
+  selectedContestantNameToRun.value = selectedContestants.value.find((player) => player.name === preferred && canPlay(player))?.name
+    || selectedContestants.value.find((player) => player.status === 'active')?.name
+    || selectedContestants.value.find(isUnfinished)?.name || ''
+}
+
+const refreshRunSelection = () => {
   refreshBindingSlots()
+  selectDefaultContestant()
 }
 
 const refreshBindingSlots = () => {
@@ -823,55 +906,74 @@ const confirmPermanentRename = async () => {
 
 const onModeChange = (binding) => { if (binding.mode === 'SINGLE') binding.secondaryDeviceId = '' }
 const finishSetup = async () => {
-  const targetStageId = selectedStageToRun.value?.id
-  if (!targetStageId || !selectedGroupToRun.value || isConnecting.value) return
+  if (!canStartMatch.value) return
+  const targetStageId = selectedStageToRun.value.id
+  const groupName = selectedGroupToRun.value.name
+  const referees = bindings.value.map((binding) => ({ ...binding }))
   setupError.value = ''
+  connectionCancelled = false
+  isPreparing.value = true
+  isConnecting.value = true
+  showForceEntry.value = false
   try {
-    await loadStageDrafts(targetStageId)
-    if (!selectedStageToRun.value || !selectedGroupToRun.value) return
-    selectedGroupToRun.value.referees = JSON.parse(JSON.stringify(bindings.value))
-    if (canEditStageStructure.value) {
-      const updated = await store.updateStage(targetStageId, toStageInput(selectedStageToRun.value))
-      const index = stageDrafts.value.findIndex(stage => stage.id === updated.id)
-      if (index >= 0) stageDrafts.value.splice(index, 1, toStageDraft(updated, form.mode))
-    }
     store.selectStage(targetStageId, selectedAttemptToRun.value)
-    const groupName = selectedGroupToRun.value.name
-    const contestantName = selectedGroupToRun.value.players?.[0] || ''
-    isConnecting.value = true
-    showForceEntry.value = false
-    await matchStore.startMatch({ groupName, contestantName, referees: bindings.value })
-    const timeout = setTimeout(() => { showForceEntry.value = true }, 8000)
-    connectTimer = setInterval(async () => {
-      if (checkAllConnected()) {
-        clearTimeout(timeout)
-        clearInterval(connectTimer)
-        await matchStore.resetAll()
-        isConnecting.value = false
-        emit('finished')
-      } else if (checkAnyError()) showForceEntry.value = true
-    }, 500)
+    let contestantName = selectedContestantNameToRun.value
+    if (!contestantName && form.mode === 'FREE') {
+      contestantName = nextFreeContestantName(selectedGroupToRun.value.players)
+      await store.appendFreeContestant(groupName, contestantName)
+      await matchStore.fetchProgress()
+      selectDefaultContestant(contestantName)
+    }
+    if (connectionCancelled) return
+    await matchStore.startMatch({ groupName, contestantName, referees })
+    if (connectionCancelled) return
+    if (checkAllConnected()) await enterScoring()
+    else showForceEntry.value = true
   } catch (error) {
-    isConnecting.value = false
-    console.error('Start match failed:', error)
-    setupError.value = t('msg_match_start_fail')
+    if (!connectionCancelled) {
+      isConnecting.value = false
+      console.error('Start match failed:', error)
+      setupError.value = t('msg_match_start_fail')
+    }
+  } finally {
+    isPreparing.value = false
   }
 }
 
 const getRefStatus = (index, role) => { const r = matchStore.referees[index]; if (!r || !r.status) return 'waiting'; return r.status[role] }
 const checkAllConnected = () => { for (const b of bindings.value) { const status = matchStore.referees[b.index]?.status; if (!status) return false; if (b.primaryDeviceId && status.pri !== 'connected') return false; if (b.mode === 'DUAL' && b.secondaryDeviceId && status.sec !== 'connected') return false } return true }
-const checkAnyError = () => { for (const b of bindings.value) { const status = matchStore.referees[b.index]?.status; if (status && (status.pri === 'error' || status.sec === 'error')) return true } return false }
 const cancelConnect = async () => {
-  clearInterval(connectTimer)
-  isConnecting.value = false
-  await matchStore.stopMatch()
-  try {
-    await loadStageDrafts(selectedStageIdToRun.value)
-  } catch (error) {
-    console.error('Reload stages after cancel failed', error)
+  if (isEntering.value || isCancelling.value) return false
+  connectionCancelled = true
+  isCancelling.value = true
+  const result = await matchStore.stopMatch('pause')
+  isCancelling.value = false
+  if (result.sessionFinalized === false) {
+    connectionCancelled = false
+    setupError.value = t('match_exit_failed')
+    return false
   }
+  isConnecting.value = false
+  return true
 }
-const confirmForceEnter = async () => { clearInterval(connectTimer); await matchStore.resetAll(); isConnecting.value = false; emit('finished') }
+
+const enterScoring = async () => {
+  if (connectionCancelled || isEntering.value) return
+  isEntering.value = true
+  setupError.value = ''
+  try {
+    await matchStore.enterMatch()
+  } catch (error) {
+    console.error('Enter scoring failed:', error)
+    setupError.value = t('msg_match_start_fail')
+    showForceEntry.value = true
+    return
+  } finally {
+    isEntering.value = false
+  }
+  isConnecting.value = false
+  emit('finished')
+}
 </script>
 
 <style scoped lang="scss">
@@ -883,6 +985,7 @@ const confirmForceEnter = async () => { clearInterval(connectTimer); await match
 .radio-group { display: flex; gap: 20px; label { cursor: pointer; padding: 10px 20px; background: var(--workbench-surface); border: 1px solid var(--workbench-border); border-radius: 4px; transition: all 0.2s; &.checked { background: var(--workbench-accent); border-color: var(--workbench-accent); } input { display: none; } } }
 .section-heading { min-height: 42px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; h2 { margin-top: 0; } }
 .btn-complete-stage { min-height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--workbench-success); border-radius: 4px; background: var(--workbench-success-soft); color: var(--workbench-success); cursor: pointer; }
+.btn-complete-stage:disabled { opacity: 0.5; cursor: not-allowed; }
 .stage-manager .manager-layout { height: 430px; display: grid; grid-template-columns: 190px 170px minmax(330px, 1fr); gap: 12px; }
 .stage-sidebar, .group-sidebar { min-width: 0; border: 1px solid var(--workbench-border); background: var(--workbench-surface); display: flex; flex-direction: column; }
 .list-header { padding: 10px; background: var(--workbench-surface-raised); color: var(--workbench-text-secondary); font-size: 0.82rem; font-weight: bold; text-align: center; }
@@ -902,7 +1005,7 @@ const confirmForceEnter = async () => { clearInterval(connectTimer); await match
 .setup-error { margin: 14px 0 0; padding: 9px 11px; border-left: 3px solid var(--workbench-danger); background: var(--workbench-danger-soft); color: var(--workbench-danger); font-size: 0.86rem; }
 .setup-notice { margin: 0 0 14px; padding: 9px 11px; border-left: 3px solid var(--workbench-success); background: var(--workbench-success-soft); color: var(--workbench-success); font-size: 0.82rem; }
 .scan-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 14px 20px; margin-bottom: 20px; h2 { width: 100%; margin: 0; } }
-.run-context-selectors { min-width: 0; flex: 1; display: grid; grid-template-columns: repeat(3, minmax(130px, 1fr)); gap: 10px; label { min-width: 0; display: flex; flex-direction: column; gap: 5px; color: var(--workbench-muted-strong); font-size: 0.78rem; } select { width: 100%; min-width: 0; box-sizing: border-box; height: 34px; padding: 0 8px; } }
+.run-context-selectors { min-width: min(100%, 520px); flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; label { min-width: 0; display: flex; flex-direction: column; gap: 5px; color: var(--workbench-muted-strong); font-size: 0.78rem; } select { width: 100%; min-width: 0; box-sizing: border-box; height: 34px; padding: 0 8px; } }
 .scan-controls { display: flex; align-items: center; gap: 10px; .status { margin-right: 10px; color: var(--workbench-muted-strong); font-size: 0.9rem; &.scanning { color: var(--workbench-warning); animation: blink 1s infinite; } } }
 .btn-scan, .btn-worker-retry { min-height: 34px; box-sizing: border-box; padding: 0 12px; border: 1px solid transparent; border-radius: 4px; color: white; cursor: pointer; font-weight: bold; }
 .btn-scan { background: var(--workbench-warning); color: var(--workbench-bg); &:hover:not(:disabled) { filter: brightness(1.1); } }

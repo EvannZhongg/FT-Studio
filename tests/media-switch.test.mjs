@@ -82,10 +82,9 @@ test('routes every ScoreBoard contestant entry through one switch request bounda
   assert.equal(source.match(/store\.transitionMatchContext\(/g)?.length, 1)
   for (const handler of [
     'handleNextClick',
-    'manualChange',
+    'skipAttempt',
     'onSelectPlayer',
-    'executeShortcutAction',
-    'continueLoopMatch'
+    'executeShortcutAction'
   ]) {
     assert.match(source, new RegExp(`const ${handler} =`))
   }

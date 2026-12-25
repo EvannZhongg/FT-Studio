@@ -61,7 +61,7 @@ Stage states are Draft, Active and Completed. The current wizard permits structu
 2. Select Refresh. BLE requires Bluetooth; USB requires a recognized port. If none appear, check power, connections and competing applications.
 3. Enter each referee's name, choose Single or Dual, and assign the required primary and secondary devices. Each device must have a unique assignment.
 4. Select Start Match. The connection dialog shows each primary and secondary device's status.
-5. When all selected devices connect, the application resets them and opens scoring. Check the contestant, connection indicators and zero scores before judging.
+5. Confirm the contestant and connect the devices. Entering scoring resets the physical counters and restores any saved score for that attempt. Cancelling returns to setup.
 
 ![Device binding](images/05-devices.png)
 
@@ -73,7 +73,7 @@ After approximately eight seconds without all connections, or earlier if a devic
 
 ## 5. Scoring after connection
 
-Check the stage, attempt, group and contestant at the top of scoring. Test each counter against its referee, then reset before the actual performance.
+Check the stage, attempt, group and contestant at the top of scoring. When resuming, check the restored scores. A new attempt starts at zero.
 
 | Status | Meaning and action |
 | --- | --- |
@@ -93,17 +93,17 @@ In the example, Judge A has positive 20 and negative 2, giving total 18. Judge B
 
 ## 6. Next, manual selection and reset
 
-**Finish and advance:** Select Next to complete the current contestant and find the next unscored one. After a successful switch, device counters and displayed scores reset. A check mark in the contestant selector indicates completion for this attempt. The arrows and dropdown also change the active contestant, with session persistence and device reset; they are not a read-only history browser.
+**Complete and go next:** Complete the current contestant and advance to the next waiting or in-progress attempt in performance order. The arrows and dropdown save current progress and select another contestant. Select the previous contestant again to resume.
 
 ![Live scores after switching to Bob](images/08-next.png)
 
-With Auto on, Next and the reset shortcut advance directly. With Auto off, Next can request confirmation and the shortcut resets. Don't Ask Again saves the corresponding confirmation preference.
+Auto selects whether the shortcut completes and advances or resets the score. The completion and reset confirmation preferences are saved separately.
 
 **Reset only:** Select the circular arrow Zero control and confirm when prompted. It keeps the contestant and resets live counters. It does not delete prior events or invalidate the session; subsequent events use the new counts. Use session invalidation when appropriate instead of treating reset as erasure.
 
 ![Reset confirmation](images/09-reset.png)
 
-Free Mode appends contestants at the end of the list. After all tournament contestants are finished, choose Save & Exit Match or Continue from Start. Rejudging creates further records, not another configured attempt. For a formal second attempt, return to setup and select it. If switching fails, verify which contestant is still active before entering more scores.
+In Tournament Mode, you can skip an attempt that has no score records. Normal advancement bypasses skipped attempts. Select one manually to make it up before closing the stage. Finish This Group Attempt returns to group and attempt selection. Free Mode appends a contestant at the end of the list.
 
 ## 7. Window overlays and OBS
 
@@ -113,13 +113,13 @@ Free Mode appends contestants at the end of the list. After all tournament conte
 
 ![Presentation selection](images/07-presentation.png)
 
-Move the pointer over the overlay dock area to reveal its controls: next contestant, reset, waveform visibility, settings and close. The dock's `R` reset runs immediately; check the contestant before using it.
+Hover over the overlay dock to reveal advance, reset, waveform, settings and close. Advance and reset use the same behavior and confirmation preferences as the scoring page.
 
 Drag cards to move them and use corner handles to resize them. Click a score glyph and scroll to change font size. Settings offer Split, Total, Combined and Realtime display, opacity and background color. Realtime shows short bursts of increments rather than the final cumulative score.
 
 ![Overlay and display settings](images/14-overlay.png)
 
-Closing the overlay returns to the main window while scoring continues. Save and end from the scoring page before closing the entire application. OBS results depend on the operating system and capture source; preview both main-window protection and score visibility before going live.
+Closing the overlay returns to the main window while scoring continues. Closing the application keeps the current attempt and scores already written to SQLite. Verify main-window isolation and overlay display with your OBS capture source.
 
 ## 8. YouTube video scoring
 
@@ -136,8 +136,8 @@ Video bindings are saved per contestant; counters still supply scores. Pasting a
 
 Select Stop at the upper left of scoring, then choose:
 
-- **Save and End:** Complete the session, stop devices and return to Dashboard. If ending fails, address the error and retry; confirm the active scoring state has ended.
-- **Invalidate Session:** Check the contestant, stage, group and attempt in the second confirmation. The session is marked invalidated; saved raw events remain.
+- **Save progress and exit:** Stop the devices and return to the dashboard. Continue from the competition list to resume the saved stage, group, attempt and contestant with the saved score.
+- **Complete contestant and exit:** Finish the current attempt before leaving. Continue selects the next unfinished attempt. Invalidation requires a second confirmation and retains the original events for replay.
 - **Cancel:** Resume the current scoring page.
 
 ![Ending the current match](images/10-end.png)
@@ -205,7 +205,7 @@ During video playback the score panel uses available synchronized events. Its di
 | Replay cannot seek | The event needs aligned media timing; later binding does not backfill it |
 | Export failure | Check events, selected scope, destination permission and space |
 
-Current competitions and settings use SQLite (`ft-engine.db`) in Electron's user data directory, replacing the old `match_data` and `app_settings.json` storage. To preserve resumable projects, close the application and back up the entire user data directory. CSV and ZIP results cannot be imported through the current UI as resumable projects.
+Competitions, attempt progress, scores and settings are stored in SQLite (`ft-engine-v6.db`) in Electron’s user data directory. Close the application before backing up that directory. Roster CSVs can be imported group by group.
 
 Delete Project removes the selected project. Delete All Local Data removes the database, its WAL/SHM files, backups, managed exports and logs, then restarts. Files saved separately elsewhere are managed separately. Both deletion operations are irreversible.
 
@@ -222,5 +222,5 @@ Use FT Demo 2026 to follow the complete workflow: connect counters, score contes
 2. Feed Alice's counts; verify totals 18, 20 and penalty 5.
 3. Select Next; verify Bob is active and scores reset. Feed Bob's counts.
 4. Confirm Zero; verify Bob remains selected and scores are zero. Feed Bob's counts again.
-5. Select Stop → Save and End; verify scoring is inactive.
+5. Select Exit Scoring, then Complete Contestant and Exit. Verify that the dashboard opens.
 6. Check Alice 55.00 and Bob 50.00 in reports, open export options and inspect Alice's three replay events.

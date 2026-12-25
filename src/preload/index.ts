@@ -36,15 +36,15 @@ const IPC_CHANNELS = {
   },
   match: {
     start: 'match:start',
+    enter: 'match:enter',
     getStatus: 'match:get-status',
     transitionContext: 'match:transition-context',
     beginPlayback: 'match:begin-playback',
     syncPlayback: 'match:sync-playback',
     mediaError: 'match:media-error',
-    listScored: 'match:list-scored',
+    getProgress: 'match:get-progress',
     reset: 'match:reset',
     stop: 'match:stop',
-    invalidate: 'match:invalidate',
     refereeUpdated: 'match:referee-updated',
     contextUpdated: 'match:context-updated',
     statusUpdated: 'match:status-updated'
@@ -87,6 +87,7 @@ const IPC_CHANNELS = {
     close: 'overlay:close',
     ready: 'overlay:ready',
     setClickThrough: 'overlay:set-click-through',
+    scoreAction: 'overlay:score-action',
     initialData: 'overlay:initial-data'
   }
 } as const satisfies IpcChannels
@@ -131,6 +132,7 @@ const ftEngine = {
     set: (key, value) => ipcRenderer.invoke(IPC_CHANNELS.settings.set, key, value)
   },
   match: {
+    enter: () => ipcRenderer.invoke(IPC_CHANNELS.match.enter),
     start: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.start, input),
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.match.getStatus),
     transitionContext: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.transitionContext, input),
@@ -138,17 +140,9 @@ const ftEngine = {
       ipcRenderer.invoke(IPC_CHANNELS.match.beginPlayback, bindingVersionId),
     syncPlayback: (playback) => ipcRenderer.invoke(IPC_CHANNELS.match.syncPlayback, playback),
     reportMediaError: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.mediaError, input),
-    listScored: (sourceKey, stageId, groupName, attemptNumber) =>
-      ipcRenderer.invoke(
-        IPC_CHANNELS.match.listScored,
-        sourceKey,
-        stageId,
-        groupName,
-        attemptNumber
-      ),
+    getProgress: (sourceKey) => ipcRenderer.invoke(IPC_CHANNELS.match.getProgress, sourceKey),
     reset: () => ipcRenderer.invoke(IPC_CHANNELS.match.reset),
-    stop: () => ipcRenderer.invoke(IPC_CHANNELS.match.stop),
-    invalidate: () => ipcRenderer.invoke(IPC_CHANNELS.match.invalidate),
+    stop: (action) => ipcRenderer.invoke(IPC_CHANNELS.match.stop, action),
     onRefereeUpdated: (callback) => subscribe(IPC_CHANNELS.match.refereeUpdated, callback),
     onContextUpdated: (callback) => subscribe(IPC_CHANNELS.match.contextUpdated, callback),
     onStatusUpdated: (callback) => subscribe(IPC_CHANNELS.match.statusUpdated, callback)
@@ -201,7 +195,8 @@ const ftEngine = {
   },
   overlay: {
     open: (options) => ipcRenderer.send(IPC_CHANNELS.overlay.open, options),
-    close: () => ipcRenderer.send(IPC_CHANNELS.overlay.close)
+    close: () => ipcRenderer.send(IPC_CHANNELS.overlay.close),
+    onScoreAction: (callback) => subscribe(IPC_CHANNELS.overlay.scoreAction, callback)
   }
 } satisfies FtEngineApi
 

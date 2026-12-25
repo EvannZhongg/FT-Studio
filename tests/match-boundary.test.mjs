@@ -6,7 +6,7 @@ function source(path) {
   return readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 }
 
-test('exposes session completion and invalidation through typed IPC', () => {
+test('exposes preparation, persisted progress and explicit exit actions through typed IPC', () => {
   const contract = source('src/shared/ipc-contract.ts')
   const preload = source('src/preload/index.ts')
   const registration = source('src/main/ipc/register-matches.mts')
@@ -14,15 +14,13 @@ test('exposes session completion and invalidation through typed IPC', () => {
   const scoringPage = source('src/renderer/src/features/scoring/ScoringPage.vue')
   const scoreboard = source('src/renderer/src/components/ScoreBoard.vue')
 
-  assert.equal(contract.includes("invalidate: 'match:invalidate'"), true)
-  assert.equal(preload.includes('IPC_CHANNELS.match.invalidate'), true)
-  assert.equal(registration.includes('matchSession.completeCurrent()'), true)
-  assert.equal(registration.includes('matchSession.invalidateCurrent()'), true)
+  assert.equal(contract.includes('stop: (action: AttemptExit)'), true)
+  assert.equal(preload.includes('IPC_CHANNELS.match.getProgress'), true)
+  assert.equal(registration.includes('matchSession.enter()'), true)
+  assert.equal(registration.includes('matchSession.finishCurrent(action)'), true)
   assert.equal(store.includes('result.sessionFinalized !== false'), true)
-  assert.equal(store.includes('invalidateMatch()'), true)
-  assert.equal(store.includes("this.finalizeMatch('invalidate')"), true)
-  assert.equal(scoringPage.includes('@invalidate="invalidateMatch"'), true)
-  assert.equal(scoreboard.includes("emit('invalidate')"), true)
+  assert.equal(scoringPage.includes("exitScoring('pause')"), true)
+  assert.equal(scoreboard.includes("finishAttempt('invalidate')"), true)
   assert.equal(scoreboard.includes('showInvalidateDialog'), true)
 })
 

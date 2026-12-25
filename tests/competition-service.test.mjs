@@ -81,7 +81,7 @@ test('scores a local competition and locks structure while allowing device rebin
           ? { connections: params.connections.map((value) => ({ ...value, status: 'connected' })) }
           : { connections: [] },
       persistEvent: (input) => database.appendMatchScoreEvent(input),
-      upsertMediaBinding: (...args) => database.upsertMediaBinding(...args),
+      activateContext: (...args) => database.activateMatchSession(...args),
       emitRefereeUpdate: () => {},
       now: () => new Date('2026-07-18T14:00:00.000Z')
     })
@@ -101,6 +101,7 @@ test('scores a local competition and locks structure while allowing device rebin
         }
       ]
     })
+    await match.enter()
     match.handleWorkerEvent({
       event: 'device.counter',
       eventId: 'local-event-1',

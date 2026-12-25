@@ -47,6 +47,35 @@ export function readStageGroups(database: DatabaseSync, stageId: string): Compet
   })
 }
 
+export function filterResultRoster(
+  database: DatabaseSync,
+  stageId: string,
+  groups: CompetitionGroupConfig[]
+): CompetitionGroupConfig[] {
+  const excluded = new Map<string, Set<string>>()
+  const rows = database
+    .prepare(
+      `
+    SELECT g.name AS group_name, p.name AS contestant_name
+    FROM competition_groups g JOIN contestants p ON p.group_id = g.id
+    WHERE g.stage_id = ? AND NOT EXISTS (
+      SELECT 1 FROM match_sessions m WHERE m.contestant_id = p.id
+        AND m.status NOT IN ('skipped', 'invalidated')
+    )
+  `
+    )
+    .all(stageId) as Array<{ group_name: string; contestant_name: string }>
+  for (const { group_name, contestant_name } of rows) {
+    const names = excluded.get(group_name) || new Set<string>()
+    names.add(contestant_name)
+    excluded.set(group_name, names)
+  }
+  return groups.map((group) => ({
+    ...group,
+    players: group.players.filter((name) => !excluded.get(group.name)?.has(name))
+  }))
+}
+
 export function replaceStageGraph(
   database: DatabaseSync,
   competitionId: string,
@@ -173,5 +202,37 @@ function writeDeviceBindings(
         deviceId,
         transport
       )
+  }
+}
+
+export function saveGroupReferees(
+  database: DatabaseSync,
+  competitionId: string,
+  stageId: string,
+  groupName: string,
+  referees: CompetitionRefereeConfig[]
+): void {
+  const group = database
+    .prepare('SELECT id, referee_count FROM competition_groups WHERE stage_id = ? AND name = ?')
+    .get(stageId, groupName) as { id: string; referee_count: number } | undefined
+  if (
+    !group ||
+    referees.length !== group.referee_count ||
+    referees.some(({ index }) => index > group.referee_count)
+  ) {
+    throw new Error('MATCH_REFEREE_CONFIGURATION_INVALID')
+  }
+  for (const referee of referees) {
+    const id = stableDatabaseId(competitionId, stageId, group.id, 'referee', String(referee.index))
+    database
+      .prepare(
+        `
+      INSERT INTO referees (id, group_id, referee_index, name, mode) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(group_id, referee_index) DO UPDATE SET name = excluded.name, mode = excluded.mode
+    `
+      )
+      .run(id, group.id, referee.index, referee.name, referee.mode)
+    database.prepare('DELETE FROM device_bindings WHERE referee_id = ?').run(id)
+    writeDeviceBindings(database, competitionId, stageId, id, referee)
   }
 }

@@ -1,7 +1,9 @@
 import { existsSync, rmSync } from 'node:fs'
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import type { DeleteLocalDataResult } from '../../shared/ipc-contract.ts'
-import { LocalDatabase } from './local-database.mts'
+import { LATEST_SCHEMA_VERSION, LocalDatabase } from './local-database.mts'
+
+const databaseFile = `ft-engine-v${LATEST_SCHEMA_VERSION}.db`
 
 export type LocalDataDeleteResult = Omit<DeleteLocalDataResult, 'ok'>
 
@@ -28,7 +30,7 @@ export class LocalDataManager {
   openDatabase(): LocalDatabase {
     if (this.database) return this.database
     const database = new LocalDatabase(
-      join(this.dataRoot, 'ft-engine.db'),
+      join(this.dataRoot, databaseFile),
       join(this.dataRoot, 'backups')
     )
     database.open()
@@ -44,9 +46,9 @@ export class LocalDataManager {
 
   dataTargets(): string[] {
     return [
-      join(this.dataRoot, 'ft-engine.db'),
-      join(this.dataRoot, 'ft-engine.db-shm'),
-      join(this.dataRoot, 'ft-engine.db-wal'),
+      join(this.dataRoot, databaseFile),
+      join(this.dataRoot, `${databaseFile}-shm`),
+      join(this.dataRoot, `${databaseFile}-wal`),
       join(this.dataRoot, 'backups'),
       join(this.dataRoot, 'exports'),
       join(this.dataRoot, 'logs')

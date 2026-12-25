@@ -1,3 +1,4 @@
+import type { AttemptExit, CompetitionProgress } from './contracts/stage.mts'
 import type {
   ContextTransitionInput,
   ContextTransitionResult,
@@ -52,15 +53,15 @@ export const IPC_CHANNELS = {
   },
   match: {
     start: 'match:start',
+    enter: 'match:enter',
     getStatus: 'match:get-status',
     transitionContext: 'match:transition-context',
     beginPlayback: 'match:begin-playback',
     syncPlayback: 'match:sync-playback',
     mediaError: 'match:media-error',
-    listScored: 'match:list-scored',
+    getProgress: 'match:get-progress',
     reset: 'match:reset',
     stop: 'match:stop',
-    invalidate: 'match:invalidate',
     refereeUpdated: 'match:referee-updated',
     contextUpdated: 'match:context-updated',
     statusUpdated: 'match:status-updated'
@@ -103,6 +104,7 @@ export const IPC_CHANNELS = {
     close: 'overlay:close',
     ready: 'overlay:ready',
     setClickThrough: 'overlay:set-click-through',
+    scoreAction: 'overlay:score-action',
     initialData: 'overlay:initial-data'
   }
 } as const
@@ -301,6 +303,8 @@ export interface OverlayOpenOptions {
   initialState: OverlayInitialState
 }
 
+export type OverlayScoreAction = 'next' | 'reset'
+
 export interface FtEngineApi {
   app: {
     deleteLocalData: () => Promise<DeleteLocalDataResult>
@@ -341,6 +345,7 @@ export interface FtEngineApi {
       status: MatchStatusUpdate
     }>
     getStatus: () => Promise<MatchStatusUpdate>
+    enter: () => Promise<MatchStatusUpdate>
     transitionContext: (input: ContextTransitionInput) => Promise<ContextTransitionResult>
     beginPlayback: (bindingVersionId: string) => Promise<{
       playback_session_id: string
@@ -353,15 +358,9 @@ export interface FtEngineApi {
       binding_version_id: string
       code: string
     }) => Promise<MatchStatusUpdate['media']>
-    listScored: (
-      sourceKey: string,
-      stageId: string,
-      groupName: string,
-      attemptNumber: number
-    ) => Promise<string[]>
+    getProgress: (sourceKey: string) => Promise<CompetitionProgress>
     reset: () => Promise<unknown>
-    stop: () => Promise<MatchStopResult>
-    invalidate: () => Promise<MatchStopResult>
+    stop: (action: AttemptExit) => Promise<MatchStopResult>
     onRefereeUpdated: (callback: (update: MatchRefereeUpdate) => void) => Unsubscribe
     onContextUpdated: (
       callback: (context: { groupName: string; contestantName: string }) => void
@@ -423,12 +422,14 @@ export interface FtEngineApi {
   overlay: {
     open: (options: OverlayOpenOptions) => void
     close: () => void
+    onScoreAction: (callback: (action: OverlayScoreAction) => void) => Unsubscribe
   }
 }
 
 export interface FtOverlayApi {
   ready: () => void
   close: () => void
+  scoreAction: (action: OverlayScoreAction) => void
   setClickThrough: (enabled: boolean) => void
   onInitialData: (callback: (data: OverlayInitialState) => void) => Unsubscribe
   onRefereeUpdated: (callback: (update: MatchRefereeUpdate) => void) => Unsubscribe

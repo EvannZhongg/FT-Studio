@@ -45,4 +45,18 @@ export function registerOverlayIpc(
     }
     windows.setOverlayClickThrough(event, ignore)
   })
+
+  ipcMain.on(IPC_CHANNELS.overlay.scoreAction, (event, action) => {
+    if (
+      windows.rejectUnexpectedSender(
+        event,
+        windows.getOverlayWindow(),
+        IPC_CHANNELS.overlay.scoreAction
+      )
+    )
+      return
+    if (action !== 'next' && action !== 'reset') return
+    windows.getMainWindow()?.focus()
+    windows.sendToMain(IPC_CHANNELS.overlay.scoreAction, action)
+  })
 }
