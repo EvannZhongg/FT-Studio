@@ -6,7 +6,17 @@ import eslintPluginVue from 'eslint-plugin-vue'
 import vueParser from 'vue-eslint-parser'
 
 export default [
-  { ignores: ['**/node_modules', '**/.venv', '**/build', '**/dist', '**/out'] },
+  {
+    ignores: [
+      '**/node_modules/',
+      '**/.venv/',
+      '**/.venv-*/',
+      '**/.codex-tmp/',
+      '**/build/',
+      '**/dist/',
+      '**/out/'
+    ]
+  },
   eslintConfig,
   {
     files: ['**/*.{ts,mts}'],
@@ -42,5 +52,6 @@ export default [
       'vue/multi-word-component-names': 'off'
     }
   },
-  eslintConfigPrettier
+  eslintConfigPrettier,
+  { rules: { 'prettier/prettier': ['warn', { endOfLine: 'auto' }] } }
 ]
