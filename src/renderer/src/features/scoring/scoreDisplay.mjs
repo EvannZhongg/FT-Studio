@@ -1,5 +1,9 @@
 const DISPLAY_MODES = new Set(['TOTAL', 'SPLIT', 'COMBINED'])
 
+export function livePenaltyEnabled(groups, groupName) {
+  return groups.find(({ name }) => name === groupName)?.penaltyEnabled !== false
+}
+
 export function realtimeIncrements(current, previous, showPenalty) {
   const penalty = showPenalty && current.mode === 'DUAL' ? (current.penalty ?? 0) : 0
   if (!current.plus && !current.minus && !penalty) return null

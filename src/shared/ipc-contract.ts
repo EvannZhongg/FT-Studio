@@ -312,15 +312,12 @@ export interface LiveRanking extends GroupSettings {
 export interface OverlayInitialState {
   referees: MatchRefereeUpdate[]
   context: { groupName: string; contestantName: string }
-  projectConfig: Record<string, unknown>
-  stages: CompetitionStageConfig[]
-  activeStageId: string
-  activeAttemptNumber: number
+  groups: Array<Pick<CompetitionGroupConfig, 'name' | 'penaltyEnabled'>>
 }
 
 export interface OverlayOpenOptions {
   bounds: OverlayBounds | null
-  initialState: Omit<OverlayInitialState, 'referees' | 'context'>
+  groups: OverlayInitialState['groups']
 }
 
 export type OverlayScoreAction = 'next' | 'reset'

@@ -16,11 +16,11 @@ test('normalizes finite positive overlay bounds', () => {
   assert.deepEqual(
     normalizeOverlayOptions({
       bounds: { x: '-100', y: 20, width: '1920', height: 1080 },
-      initialState: { referees: {} }
+      groups: [{ name: 'A', penaltyEnabled: false, players: ['Alice'] }]
     }),
     {
       bounds: { x: -100, y: 20, width: 1920, height: 1080 },
-      initialState: { referees: {} }
+      groups: [{ name: 'A', penaltyEnabled: false }]
     }
   )
 })
@@ -36,11 +36,17 @@ test('rejects invalid or excessive overlay bounds', () => {
   }
 })
 
-test('drops non-object overlay state', () => {
-  assert.deepEqual(normalizeOverlayOptions({ initialState: ['unexpected'] }), {
-    bounds: null,
-    initialState: null
-  })
+test('limits overlay groups to valid visibility settings', () => {
+  assert.deepEqual(normalizeOverlayOptions({}), { bounds: null, groups: [] })
+  assert.throws(
+    () => normalizeOverlayOptions({ groups: [{ name: 'A', penaltyEnabled: 'false' }] }),
+    /IPC_INVALID_OVERLAY_GROUP/
+  )
+  assert.throws(
+    () =>
+      normalizeOverlayOptions({ groups: [{ name: 'A'.repeat(2 ** 21), penaltyEnabled: true }] }),
+    /IPC_OVERLAY_STATE_TOO_LARGE/
+  )
 })
 
 test('keeps third-party player CSP and Electron web preferences constrained', () => {

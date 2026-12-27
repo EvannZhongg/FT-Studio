@@ -187,10 +187,15 @@ export class MatchSessionService {
     })
   }
 
+  getLiveContext() {
+    return this.state === 'active' ? this.currentContext() : null
+  }
+
   getLiveSnapshot() {
-    if (this.state !== 'active') return null
+    const context = this.getLiveContext()
+    if (!context) return null
     return {
-      context: this.currentContext(),
+      context,
       referees: Array.from(this.referees.values(), (runtime) => this.refereeUpdate(runtime))
     }
   }

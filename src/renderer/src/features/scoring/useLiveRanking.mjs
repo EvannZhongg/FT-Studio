@@ -36,11 +36,10 @@ export function useLiveRanking(store, getRanking, interval = () => DEFAULT_RANKI
           return
         }
 
-        let update = createLiveRanking(snapshot)
+        const update = createLiveRanking(snapshot)
         const refresh = (reset = false) => {
           clearTimeout(timer)
           timer = undefined
-          if (reset) update = createLiveRanking(snapshot)
           const previous = ranking.value.find((row) => row.current)
           const next = update(store.referees)
           const current = next.find((row) => row.current)
@@ -60,6 +59,10 @@ export function useLiveRanking(store, getRanking, interval = () => DEFAULT_RANKI
         // pending refresh on a burst; consume the newest totals from all judges together.
         const countedPenalty = (ref) =>
           snapshot.penaltyEnabled && ref?.mode === 'DUAL' ? (ref.penalty ?? 0) : 0
+        const allZero = (refs) =>
+          Object.values(refs).every(
+            (ref) => !ref.plus && !ref.minus && !ref.total && !countedPenalty(ref)
+          )
         const changed = (a, b) =>
           a?.total !== b?.total ||
           countedPenalty(a) !== countedPenalty(b) ||
@@ -68,16 +71,12 @@ export function useLiveRanking(store, getRanking, interval = () => DEFAULT_RANKI
           watch(
             () => ({ ...store.referees }),
             (now, before) => {
-              if (!Object.keys({ ...before, ...now }).some((key) => changed(now[key], before[key])))
-                return
-              // A net zero after ordinary deductions is still a scored performance.
-              if (
-                Object.values(now).every(
-                  (ref) => !ref.plus && !ref.minus && !ref.total && !countedPenalty(ref)
-                )
-              ) {
+              // Reset can clear equal plus/minus counts without changing the net total.
+              if (allZero(now) && !allZero(before)) {
                 refresh(true)
-              } else {
+              } else if (
+                Object.keys({ ...before, ...now }).some((key) => changed(now[key], before[key]))
+              ) {
                 timer ??= setTimeout(refresh, interval())
               }
             }

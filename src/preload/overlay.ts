@@ -1,12 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import {
-  type FtOverlayApi,
-  type MatchRefereeUpdate,
-  type MatchStatusUpdate,
-  type OverlayInitialState,
-  type Unsubscribe
-} from '../shared/ipc-contract'
+import type { FtOverlayApi, Unsubscribe } from '../shared/ipc-contract'
 
+// Keep this sandboxed entry self-contained. A shared Rollup chunk would require local file access.
 type IpcChannels = typeof import('../shared/ipc-contract').IPC_CHANNELS
 
 const IPC_CHANNELS = {
@@ -16,7 +11,6 @@ const IPC_CHANNELS = {
     statusUpdated: 'match:status-updated'
   },
   overlay: {
-    open: 'overlay:open',
     close: 'overlay:close',
     ready: 'overlay:ready',
     setClickThrough: 'overlay:set-click-through',
@@ -26,15 +20,7 @@ const IPC_CHANNELS = {
   }
 } as const satisfies {
   match: Pick<IpcChannels['match'], 'refereeUpdated' | 'contextUpdated' | 'statusUpdated'>
-  overlay: IpcChannels['overlay']
-}
-
-function onInitialData(callback: (data: OverlayInitialState) => void): Unsubscribe {
-  const listener = (_event: Electron.IpcRendererEvent, payload: OverlayInitialState): void => {
-    callback(payload)
-  }
-  ipcRenderer.on(IPC_CHANNELS.overlay.initialData, listener)
-  return () => ipcRenderer.removeListener(IPC_CHANNELS.overlay.initialData, listener)
+  overlay: Omit<IpcChannels['overlay'], 'open'>
 }
 
 function subscribe<T>(channel: string, callback: (payload: T) => void): Unsubscribe {
@@ -50,16 +36,10 @@ const ftOverlay = {
   scoreAction: (action) => ipcRenderer.send(IPC_CHANNELS.overlay.scoreAction, action),
   setClickThrough: (enabled) =>
     ipcRenderer.send(IPC_CHANNELS.overlay.setClickThrough, Boolean(enabled)),
-  onInitialData,
-  onRefereeUpdated: (callback) =>
-    subscribe<MatchRefereeUpdate>(IPC_CHANNELS.match.refereeUpdated, callback),
-  onContextUpdated: (callback) =>
-    subscribe<{ groupName: string; contestantName: string }>(
-      IPC_CHANNELS.match.contextUpdated,
-      callback
-    ),
-  onStatusUpdated: (callback) =>
-    subscribe<MatchStatusUpdate>(IPC_CHANNELS.match.statusUpdated, callback)
+  onInitialData: (callback) => subscribe(IPC_CHANNELS.overlay.initialData, callback),
+  onRefereeUpdated: (callback) => subscribe(IPC_CHANNELS.match.refereeUpdated, callback),
+  onContextUpdated: (callback) => subscribe(IPC_CHANNELS.match.contextUpdated, callback),
+  onStatusUpdated: (callback) => subscribe(IPC_CHANNELS.match.statusUpdated, callback)
 } satisfies FtOverlayApi
 
 contextBridge.exposeInMainWorld('ftOverlay', ftOverlay)

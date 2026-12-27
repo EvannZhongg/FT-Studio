@@ -1,14 +1,4 @@
-export interface OverlayBounds {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-export interface OverlayOptions {
-  bounds: OverlayBounds | null
-  initialState: Record<string, unknown> | null
-}
+import type { OverlayOpenOptions } from '../shared/ipc-contract'
 
 export function normalizeExternalUrl(value: unknown): string | null
-export function normalizeOverlayOptions(value: unknown): OverlayOptions
+export function normalizeOverlayOptions(value: unknown): OverlayOpenOptions

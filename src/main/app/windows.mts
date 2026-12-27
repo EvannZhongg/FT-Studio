@@ -32,7 +32,7 @@ export class DesktopWindowManager {
   private readonly dependencies: DesktopWindowManagerDependencies
   private mainWindow: BrowserWindow | null = null
   private overlayWindow: BrowserWindow | null = null
-  private overlayInitialState: Record<string, unknown> | null = null
+  private overlayGroups: OverlayInitialState['groups'] = []
   private mainWindowCloseInProgress = false
 
   constructor(dependencies: DesktopWindowManagerDependencies) {
@@ -132,7 +132,7 @@ export class DesktopWindowManager {
       return
     }
 
-    const { bounds, initialState } = options
+    const { bounds, groups } = options
     const workArea = screen.getPrimaryDisplay().workArea
     let winX = workArea.x
     let winY = workArea.y
@@ -173,7 +173,7 @@ export class DesktopWindowManager {
       }
     })
     this.overlayWindow = window
-    this.overlayInitialState = initialState
+    this.overlayGroups = groups
     window.setContentProtection(false)
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -187,7 +187,7 @@ export class DesktopWindowManager {
     window.on('closed', () => {
       if (this.overlayWindow === window) {
         this.overlayWindow = null
-        this.overlayInitialState = null
+        this.overlayGroups = []
       }
     })
   }
@@ -195,7 +195,7 @@ export class DesktopWindowManager {
   closeOverlay(): void {
     const window = this.overlayWindow
     this.overlayWindow = null
-    this.overlayInitialState = null
+    this.overlayGroups = []
     if (window && !window.isDestroyed()) window.close()
   }
 
@@ -208,10 +208,10 @@ export class DesktopWindowManager {
     if (live) {
       const { groupName, contestantName } = live.context
       event.sender.send(IPC_CHANNELS.overlay.initialData, {
-        ...this.overlayInitialState,
+        groups: this.overlayGroups,
         context: { groupName, contestantName },
         referees: live.referees
-      })
+      } satisfies OverlayInitialState)
     }
     event.sender.send(IPC_CHANNELS.match.statusUpdated, matchStatus)
   }

@@ -48,8 +48,6 @@ export function createLiveRanking(snapshot) {
   })
 
   let dual = []
-  const penalty = (scores) =>
-    dual.length ? standardPenalty(dual.map((index) => scores[index]?.penalty ?? 0)) : 0
 
   return function update(liveReferees) {
     const live = Array.from({ length: refCount }, (_, i) => liveReferees[i + 1])
@@ -68,7 +66,7 @@ export function createLiveRanking(snapshot) {
         for (const i of changed) {
           row.scaled[i] = scaleJudgeScore(row.scores[i]?.total ?? 0, maxima[i], scaleRatio)
         }
-        if (modesChanged) row.penalty = penalty(row.scores)
+        if (modesChanged) row.penalty = standardPenalty(row.scores, dual)
         // Sum in report order to avoid floating-point drift after repeated lead changes.
         row.score = finalScaledScore(row.scaled, row.penalty)
       }
@@ -76,7 +74,7 @@ export function createLiveRanking(snapshot) {
     }
 
     const scaled = live.map((score, i) => scaleJudgeScore(score?.total ?? 0, maxima[i], scaleRatio))
-    current.score = finalScaledScore(scaled, penalty(live))
+    current.score = finalScaledScore(scaled, standardPenalty(live, dual))
     const index = insertionIndex(others, current)
     // Retain enough leaders for any display size without copying the full roster.
     const result = others.slice(0, MAX_RANKING_SIZE - 1)

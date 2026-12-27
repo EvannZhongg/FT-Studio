@@ -1304,13 +1304,11 @@ const confirmOverlay = async () => {
   }
   showWindowSelector.value = false
   if (window.ftEngine?.overlay) {
-    const initialState = {
-      projectConfig: JSON.parse(JSON.stringify(competitionStore.projectConfig)),
-      stages: JSON.parse(JSON.stringify(competitionStore.stages)),
-      activeStageId: competitionStore.activeStageId,
-      activeAttemptNumber: competitionStore.activeAttemptNumber
-    }
-    window.ftEngine.overlay.open({ bounds: targetBounds, initialState: initialState })
+    const groups = competitionStore.activeGroups.map(({ name, penaltyEnabled }) => ({
+      name,
+      penaltyEnabled
+    }))
+    window.ftEngine.overlay.open({ bounds: targetBounds, groups })
   }
 }
 </script>

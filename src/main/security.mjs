@@ -36,13 +36,21 @@ export function normalizeOverlayOptions(value) {
     }
   }
 
-  const initialState = isRecord(options.initialState) ? options.initialState : null
-  if (initialState) {
-    const serialized = JSON.stringify(initialState)
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_INITIAL_STATE_BYTES) {
-      throw new Error('IPC_OVERLAY_STATE_TOO_LARGE')
-    }
+  const groups = Array.isArray(options.groups) ? options.groups : []
+  if (Buffer.byteLength(JSON.stringify(groups), 'utf8') > MAX_INITIAL_STATE_BYTES) {
+    throw new Error('IPC_OVERLAY_STATE_TOO_LARGE')
   }
-
-  return { bounds, initialState }
+  return {
+    bounds,
+    groups: groups.map((group) => {
+      if (
+        !isRecord(group) ||
+        typeof group.name !== 'string' ||
+        typeof group.penaltyEnabled !== 'boolean'
+      ) {
+        throw new Error('IPC_INVALID_OVERLAY_GROUP')
+      }
+      return { name: group.name, penaltyEnabled: group.penaltyEnabled }
+    })
+  }
 }

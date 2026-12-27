@@ -127,7 +127,7 @@
             :referee="referee"
             :mode="config.displayMode"
             :scale="config.fontScale"
-            :show-penalty="store.showLivePenalty"
+            :show-penalty="showLivePenalty"
           />
         </div>
 
@@ -157,7 +157,7 @@
               </span>
             </transition>
 
-            <transition v-if="store.showLivePenalty && referee.mode === 'DUAL'" name="pop">
+            <transition v-if="showLivePenalty && referee.mode === 'DUAL'" name="pop">
               <span v-if="getRealTimeScore(refKey, 'penalty') > 0" class="rt-penalty-container">
                 <span class="score-divider">/</span>
                 <span class="score-val penalty-text">-{{ getRealTimeScore(refKey, 'penalty') }}</span>
@@ -174,9 +174,8 @@
 
 <script setup>
 import { ref, reactive, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
-import { useCompetitionStore } from '../stores/competitionStore'
 import { useMatchStore } from '../stores/matchStore'
-import { realtimeIncrements } from '../features/scoring/scoreDisplay.mjs'
+import { livePenaltyEnabled, realtimeIncrements } from '../features/scoring/scoreDisplay.mjs'
 import RefereeScoreDisplay from './RefereeScoreDisplay.vue'
 import {
   DEFAULT_RANKING_INTERVAL,
@@ -188,7 +187,10 @@ import LiveRanking from './LiveRanking.vue'
 import WaveformWidget from './WaveformWidget.vue'
 
 const store = useMatchStore()
-const competitionStore = useCompetitionStore()
+const groups = ref([])
+const showLivePenalty = computed(() =>
+  livePenaltyEnabled(groups.value, store.currentContext.groupName)
+)
 const GRID_SIZE = 20
 const WAVEFORM_WIDTH = 600
 const WAVEFORM_HEIGHT = 220
@@ -304,7 +306,7 @@ const clearBurst = (slot) => {
 }
 
 watch(
-  () => store.showLivePenalty,
+  showLivePenalty,
   (visible) => {
     if (!visible) {
       for (const { penalty } of Object.values(realTimeData)) clearBurst(penalty)
@@ -318,7 +320,7 @@ watch(
   (current, previous) => {
     for (const [key, referee] of Object.entries(current)) {
       if (!previous[key] || previous[key] === referee) continue
-      const increments = realtimeIncrements(referee, previous[key], store.showLivePenalty)
+      const increments = realtimeIncrements(referee, previous[key], showLivePenalty.value)
       if (!increments) {
         clearRealTimeScore(key)
         continue
@@ -386,15 +388,8 @@ let removeStatusUpdateListener = () => {}
 if (window.ftOverlay) {
   removeInitialDataListener = window.ftOverlay.onInitialData((data) => {
     for (const update of data.referees) store.updateScore(update)
-    if (data.context) {
-      store.currentContext = data.context
-    }
-    if (data.projectConfig) {
-      competitionStore.projectConfig = data.projectConfig
-    }
-    if (data.stages) competitionStore.stages = data.stages
-    if (data.activeStageId) competitionStore.activeStageId = data.activeStageId
-    if (data.activeAttemptNumber) competitionStore.activeAttemptNumber = data.activeAttemptNumber
+    groups.value = data.groups
+    store.currentContext = data.context
   })
   removeRefereeUpdateListener = window.ftOverlay.onRefereeUpdated((update) => {
     store.updateScore(update)
@@ -503,7 +498,12 @@ const initCardPositions = () => {
     const initH = WAVEFORM_HEIGHT
     const screenW = window.innerWidth
     const screenH = window.innerHeight
-    cardPositions['waveform'] = { x: (screenW - initW) / 2, y: screenH - initH - WAVEFORM_BOTTOM, w: initW, h: initH }
+    cardPositions['waveform'] = {
+      x: (screenW - initW) / 2,
+      y: screenH - initH - WAVEFORM_BOTTOM,
+      w: initW,
+      h: initH
+    }
   }
   if (!cardPositions['dock']) {
     const dockW = 380
@@ -728,10 +728,28 @@ const requestScoreAction = (action) => window.ftOverlay?.scoreAction(action)
 .settings-panel { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); background: #252526; border: 1px solid #444; padding: 15px; border-radius: 8px; z-index: 10001; color: white; width: 280px; box-shadow: 0 5px 20px rgba(0,0,0,0.5); h4 { margin: 0 0 15px 0; text-align: center; color: #ccc; } .setting-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; label { font-size: 0.9rem; color: #aaa; } input[type=range] { width: 100px; } input[type=color] { border: none; width: 40px; height: 25px; padding: 0; background: none; } select { background: #333; color: white; border: 1px solid #555; padding: 2px 5px; border-radius: 4px; width: 140px; } span { width: 40px; text-align: right; font-size: 0.85rem; } } .setting-actions { display: flex; justify-content: space-between; margin-top: 15px; button { padding: 6px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 0.8rem; } .btn-reset-style { background: #555; color: white; } .btn-close-settings { background: #3498db; color: white; } } }
 
 .score-card { --score-font-scale: 1; color: white; border-left: 4px solid #3498db; padding: 10px; cursor: grab; user-select: none; display: flex; flex-direction: column; transition: background-color 0.2s, box-shadow 0.2s; position: relative; &:active { cursor: grabbing; border-color: #2ecc71; } }
-.score-card.ranking-card { padding: 0; z-index: 1100; }
-.settings-panel { max-height: calc(100vh - 65px); overflow-y: auto; }
-#overlay-ranking { width: 17px; height: 17px; accent-color: #3498db; cursor: pointer; }
-#ranking-size { width: 70px; padding: 2px 6px; background: #333; border: 1px solid #555; color: white; border-radius: 4px; }
+.score-card.ranking-card {
+  padding: 0;
+  z-index: 1100;
+}
+.settings-panel {
+  max-height: calc(100vh - 65px);
+  overflow-y: auto;
+}
+#overlay-ranking {
+  width: 17px;
+  height: 17px;
+  accent-color: #3498db;
+  cursor: pointer;
+}
+#ranking-size {
+  width: 70px;
+  padding: 2px 6px;
+  background: #333;
+  border: 1px solid #555;
+  color: white;
+  border-radius: 4px;
+}
 .waveform-card { resize: both; overflow: hidden; min-width: 200px; min-height: 100px; padding: 0; padding-left: 5px; transform: translateZ(0); backface-visibility: hidden; }
 .resize-handle-visual { position: absolute; bottom: 2px; right: 2px; width: 12px; height: 12px; border-right: 3px solid #666; border-bottom: 3px solid #666; pointer-events: none; opacity: 0.6; }
 

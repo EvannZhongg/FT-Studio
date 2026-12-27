@@ -296,6 +296,44 @@ test('unchanged maxima skip historical counts; a changed maximum scales only its
   assert.equal(tied.rows[1].current, true)
 })
 
+test('reset clears movement even at net zero and reuses the historical maxima', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let reads = 0
+  const historical = {
+    get total() {
+      reads++
+      return 10
+    }
+  }
+  const snapshot = {
+    ...initial,
+    rows: [{ player: 'A', scores: [historical, score(20)] }, initial.rows[1]]
+  }
+  const store = reactive({
+    matchStatus: { state: 'active' },
+    currentContext: { groupName: 'Final', contestantName: 'B' },
+    referees: { 1: score(20), 2: score(30) }
+  })
+  const scope = effectScope()
+  const { movement, ranking } = scope.run(() => useLiveRanking(store, async () => snapshot))
+  try {
+    await nextTick()
+    assert.equal(ranking.value[0].player, 'B')
+    store.referees[1] = { ...score(0), plus: 5, minus: 5 }
+    store.referees[2] = score(0)
+    await nextTick()
+    t.mock.timers.tick(250)
+    assert.equal(movement.value, -1)
+    reads = 0
+    store.referees[1] = { ...score(0), plus: 0, minus: 0 }
+    await nextTick()
+    assert.equal(movement.value, 0)
+    assert.equal(reads, 0)
+  } finally {
+    scope.stop()
+  }
+})
+
 test('changing refresh rate flushes queued totals and stopping shows the last committed score', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const store = reactive({

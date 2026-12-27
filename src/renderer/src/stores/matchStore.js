@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { useCompetitionStore } from './competitionStore'
+import { livePenaltyEnabled } from '../features/scoring/scoreDisplay.mjs'
 
 let finalizeMatchPromise = null
 let removeMatchRefereeListener = () => {}
@@ -28,10 +29,7 @@ export const useMatchStore = defineStore('match', {
 
   getters: {
     showLivePenalty(state) {
-      const group = useCompetitionStore().activeGroups.find(
-        ({ name }) => name === state.currentContext.groupName
-      )
-      return group?.penaltyEnabled !== false
+      return livePenaltyEnabled(useCompetitionStore().activeGroups, state.currentContext.groupName)
     }
   },
 

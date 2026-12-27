@@ -6,7 +6,7 @@ import type { DesktopWindowManager } from '../app/windows.mts'
 
 export function registerOverlayIpc(
   windows: DesktopWindowManager,
-  session: Pick<MatchSessionService, 'getStatus' | 'getLiveSnapshot'>,
+  session: Pick<MatchSessionService, 'getStatus' | 'getLiveSnapshot' | 'getLiveContext'>,
   database: () => Pick<LocalDatabase, 'getLiveRanking'>
 ): void {
   ipcMain.on(IPC_CHANNELS.overlay.ready, (event) => {
@@ -20,8 +20,8 @@ export function registerOverlayIpc(
 
   ipcMain.handle(IPC_CHANNELS.overlay.getRanking, (event) => {
     if (!windows.isSender(event, windows.getOverlayWindow())) throw new Error('IPC_UNAUTHORIZED')
-    const live = session.getLiveSnapshot()
-    return live ? database().getLiveRanking(live.context) : null
+    const context = session.getLiveContext()
+    return context ? database().getLiveRanking(context) : null
   })
 
   ipcMain.on(IPC_CHANNELS.overlay.open, (event, value) => {
