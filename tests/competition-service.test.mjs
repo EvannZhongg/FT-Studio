@@ -52,12 +52,21 @@ test('creates and updates a SQLite competition', () => {
     assert.match(created.id, /^[0-9a-f-]{36}$/)
     assert.deepEqual(created.groups, [])
 
+    assert.throws(
+      () =>
+        competitions.update(created.id, {
+          name: 'Local Event',
+          mode: 'FREE',
+          groups: [{ ...group, referees: [{ ...group.referees[0], index: 2 }] }]
+        }),
+      /COMPETITION_CONFIG_INVALID/
+    )
     const updated = competitions.update(created.id, {
       name: 'Local Event',
       mode: 'FREE',
       groups: [group]
     })
-    assert.deepEqual(updated.groups, [group])
+    assert.deepEqual(updated.groups, [{ ...group, scaleRatio: 60, penaltyEnabled: true }])
     assert.deepEqual(competitions.get(created.id), updated)
     assert.deepEqual(competitions.list(), [updated])
   } finally {

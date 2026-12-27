@@ -183,7 +183,8 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
   const exportService = new ExportService(
     {
       getSnapshot: (sourceKey, stageId) =>
-        localData.requireDatabase().getCompetitionExportSnapshot(sourceKey, stageId)
+        localData.requireDatabase().getCompetitionExportSnapshot(sourceKey, stageId),
+      getReport: (sourceKey, stageId) => localData.requireDatabase().getReport(sourceKey, stageId)
     },
     nodeExportFileWriter
   )

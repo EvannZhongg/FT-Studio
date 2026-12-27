@@ -65,7 +65,14 @@
     <div v-if="currentStep === 2 && form.mode === 'TOURNAMENT'" class="step-content stage-manager">
       <div class="section-heading">
         <h2>{{ $t('wiz_s2_title') }}</h2>
-        <button v-if="currentEditStage?.status === 'active'" class="btn-complete-stage" type="button" :disabled="stageHasUnfinished || isCompletingStage" :title="stageHasUnfinished ? $t('msg_stage_complete_fail') : undefined" @click="requestStageCompletion">
+        <button
+          v-if="currentEditStage?.status === 'active'"
+          class="btn-complete-stage"
+          type="button"
+          :disabled="stageHasUnfinished || saveBlocked"
+          :title="stageHasUnfinished ? $t('msg_stage_complete_fail') : undefined"
+          @click="requestStageCompletion"
+        >
           <Check :size="15" /> {{ $t('btn_complete_stage') }}
         </button>
       </div>
@@ -112,30 +119,33 @@
             <span class="edit-title">{{ $t('wiz_config_title') }}</span>
             <button v-if="currentEditStage.groups.length > 1" class="btn-delete-group" type="button" :disabled="!canEditCurrentStage" @click="deleteCurrentGroup"><Trash2 :size="16" /> {{ $t('btn_del_group') }}</button>
           </div>
-          <div class="form-group"><label>{{ $t('wiz_lbl_grp_name') }}</label><input v-model="currentEditGroup.name" type="text" :disabled="!canEditCurrentStage" /></div>
           <div class="form-group">
-            <label for="group-referee-count">{{ $t('wiz_lbl_grp_ref') }}</label>
+            <label for="group-name">{{ $t('wiz_lbl_grp_name') }}</label>
             <input
-              id="group-referee-count"
-              v-model.number="currentEditGroup.refCount"
-              type="number"
-              min="1"
-              max="32"
-              :disabled="!canEditRefereeCount || isSavingStages"
+              id="group-name"
+              v-model="currentEditGroup.name"
+              type="text"
+              :disabled="!canEditCurrentStage"
             />
-            <small v-if="!canEditRefereeCount && currentEditStage.status !== 'completed'">
-              {{ $t('wiz_ref_count_locked') }}
-            </small>
-            <button
-              v-if="canEditRefereeCount && !canEditStageStructure"
-              class="btn-secondary"
-              type="button"
-              :disabled="!selectedRefereeCountChanged || isSavingStages"
-              @click="saveRefereeCountFromEditor"
-            >
-              {{ $t('wiz_save_ref_count') }}
-            </button>
           </div>
+          <GroupSettingsEditor
+            :group="currentEditGroup"
+            :count-locked="lockedCounts.has(currentEditGroup.name)"
+            :disabled="settingsLocked"
+            :completed="currentEditStage.status === 'completed'"
+            @input="(field, value) => (currentEditGroup[field] = value)"
+            @edit="updateGroupSetting"
+            @restore="restoreSetting"
+          />
+          <button
+            v-if="!canEditStageStructure && hasGroupChanges"
+            class="btn-secondary save-group-settings"
+            type="button"
+            :disabled="saveBlocked"
+            @click="saveGroupSettingsFromEditor"
+          >
+            {{ $t('wiz_save_group_settings') }}
+          </button>
           <div class="form-group">
             <div class="label-row">
               <label>{{ $t('wiz_lbl_player') }}</label>
@@ -145,7 +155,15 @@
           </div>
         </div>
       </div>
-      <p v-if="setupError" class="setup-error" role="alert">{{ setupError }}</p>
+      <p v-if="invalidSetting" class="setup-error" role="alert">
+        {{
+          $t(
+            invalidSetting.field === 'refCount' ? 'wiz_count_invalid' : 'wiz_ratio_invalid',
+            invalidSetting
+          )
+        }}
+      </p>
+      <p v-else-if="setupError" class="setup-error" role="alert">{{ setupError }}</p>
       <p v-else-if="currentEditStage && !canOpenSelectedGroup" class="setup-notice" role="status">
         {{
           $t(
@@ -159,14 +177,14 @@
         <button class="btn-secondary" @click="goToStep(1)">{{ $t('btn_back') }}</button>
         <button
           class="btn-primary"
-          :disabled="isSavingStages || !canOpenSelectedGroup"
+          :disabled="saveBlocked || !canOpenSelectedGroup"
           @click="handleStep2Next"
         >
           {{
             isSavingStages
               ? $t('status_saving')
               : $t(
-                  canEditStageStructure || selectedRefereeCountChanged
+                  canEditStageStructure || hasGroupChanges
                     ? 'btn_save_next'
                     : 'btn_next'
                 )
@@ -470,13 +488,20 @@ import { Check, ChevronDown, ChevronUp, Plus, RotateCcw, Tag, Trash2, Upload } f
 import { read, utils } from 'xlsx'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave } from 'vue-router'
+import GroupSettingsEditor from '../features/competitions/GroupSettingsEditor.vue'
+import {
+  editGroupSetting,
+  groupSettingsChanged,
+  invalidGroupSetting,
+  lockedRefereeGroups,
+  restoreGroupSetting
+} from '../features/competitions/groupInheritance.mjs'
+import { createBindingHistory } from '../features/competitions/refereeInheritance.mjs'
 import { canPlay, findGroupAttempt, getRunContext, isUnfinished, nextFreeContestantName } from '../features/competitions/progress.mjs'
 import {
   clampAttempt,
   createFreeModeStageInput,
   createGroupDraft,
-  hasDeviceBinding,
-  resolveGroupBindings,
   toStageDraft,
   toStageInput
 } from '../features/competitions/stageDrafts.mjs'
@@ -504,8 +529,7 @@ const selectedGroupNameToRun = ref('')
 const selectedAttemptToRun = ref(1)
 const selectedContestantNameToRun = ref('')
 const bindings = ref([])
-const groupBindingDrafts = new Map()
-let previousGroupBindings
+const bindingHistory = createBindingHistory()
 const isConnecting = ref(false)
 const isPreparing = ref(false)
 const isEntering = ref(false)
@@ -533,23 +557,31 @@ const canOpenSelectedGroup = computed(
     runnableStages.value.some(({ id }) => id === currentEditStage.value?.id)
 )
 const currentStageAttempts = computed(() => matchStore.competitionProgress.attempts.filter(({ stageId }) => stageId === currentEditStage.value?.id))
-const canEditRefereeCount = computed(
-  () =>
-    canEditCurrentStage.value ||
-    (currentEditStage.value?.status !== 'completed' &&
-      !currentStageAttempts.value.some(
-        ({ groupName, contestants }) =>
-          groupName === currentEditGroup.value?.name &&
-          contestants.some(
-            ({ status, hasScore }) => hasScore || status === 'active' || status === 'completed'
-          )
-      ))
+const lockedCounts = computed(() => lockedRefereeGroups(currentStageAttempts.value))
+const stageBusy = computed(() => isSavingStages.value || isCompletingStage.value)
+const settingsLocked = computed(
+  () => currentEditStage.value?.status === 'completed' || stageBusy.value
 )
-const selectedRefereeCountChanged = computed(() => {
-  const storedStage = store.stages.find(({ id }) => id === currentEditStage.value?.id)
-  const storedGroup = storedStage?.groups.find(({ name }) => name === currentEditGroup.value?.name)
-  return Boolean(storedGroup && storedGroup.refCount !== currentEditGroup.value?.refCount)
-})
+const updateGroupSetting = (field, value, sync) => {
+  editGroupSetting(currentEditStage.value, currentEditGroup.value, field, value, {
+    sync,
+    lockedCounts: lockedCounts.value
+  })
+}
+const restoreSetting = (field) => {
+  restoreGroupSetting(currentEditStage.value, currentEditGroup.value, field, lockedCounts.value)
+}
+const invalidSetting = computed(() => invalidGroupSetting(stageDrafts.value))
+const saveBlocked = computed(() => stageBusy.value || Boolean(invalidSetting.value))
+const changedStages = computed(() =>
+  stageDrafts.value.filter((stage) =>
+    groupSettingsChanged(
+      stage,
+      store.stages.find(({ id }) => id === stage.id)
+    )
+  )
+)
+const hasGroupChanges = computed(() => changedStages.value.length > 0)
 const stageHasUnfinished = computed(() => !currentStageAttempts.value.length ||
   currentStageAttempts.value.some(({ contestants }) => contestants.some(isUnfinished)))
 const selectedStageToRun = computed(() =>
@@ -748,8 +780,9 @@ const moveCurrentStage = (delta) => {
 
 const addNewGroup = () => {
   if (!currentEditStage.value || !canEditCurrentStage.value) return
-  const group = createGroupDraft(currentEditStage.value.groups.length, form.mode)
-  currentEditStage.value.groups.push(group)
+  const { groups, groupDefaults } = currentEditStage.value
+  const group = createGroupDraft(groups.length, form.mode, groupDefaults)
+  groups.push(group)
   currentEditGroup.value = group
 }
 
@@ -771,42 +804,35 @@ const saveStageDrafts = async () => {
   await store.reorderStages([...inputs.keys()])
 }
 
-const saveSelectedRefereeCount = async () => {
-  if (!selectedRefereeCountChanged.value) return
-  const group = currentEditGroup.value
-  const stage = store.stages.find(({ id }) => id === currentEditStage.value.id)
-  const draft = toStageDraft(stage)
-  draft.groups.find(({ name }) => name === group.name).refCount = group.refCount
-  const updated = await store.updateStage(stage.id, toStageInput(draft))
-  Object.assign(
-    group,
-    updated.groups.find(({ name }) => name === group.name)
-  )
+const saveGroupSettings = async () => {
+  for (const stage of changedStages.value) {
+    const updated = await store.updateStage(stage.id, toStageInput(stage))
+    updated.groups.forEach((group, index) => Object.assign(stage.groups[index], group))
+  }
 }
 
-const saveRefereeCountFromEditor = async () => {
-  if (isSavingStages.value || !canEditRefereeCount.value) return
+const saveGroupSettingsFromEditor = async () => {
+  if (saveBlocked.value) return
   setupError.value = ''
   isSavingStages.value = true
   try {
-    await saveSelectedRefereeCount()
+    await saveGroupSettings()
   } catch (error) {
-    console.error('Save group referee count failed:', error)
-    setupError.value = t('wiz_ref_count_save_failed')
+    console.error('Save group settings failed:', error)
+    setupError.value = t('wiz_group_settings_save_failed')
   } finally {
     isSavingStages.value = false
   }
 }
 
 const handleStep2Next = async () => {
-  if (isSavingStages.value || !canOpenSelectedGroup.value) return
+  if (saveBlocked.value || !canOpenSelectedGroup.value) return
   const stageId = currentEditStage.value.id
   const groupName = canEditStageStructure.value
     ? currentEditGroup.value.name.trim()
     : currentEditGroup.value.name
   const sameRunGroup =
     selectedStageIdToRun.value === stageId && selectedGroupNameToRun.value === groupName
-  const savingRefereeCount = !canEditStageStructure.value && selectedRefereeCountChanged.value
   const context = { stageId, groupName }
   if (sameRunGroup) {
     context.attemptNumber = selectedAttemptToRun.value
@@ -819,12 +845,14 @@ const handleStep2Next = async () => {
       await saveStageDrafts()
       await loadStageDrafts(stageId, groupName)
     } else {
-      await saveSelectedRefereeCount()
+      await saveGroupSettings()
     }
     await openRunSetup(context)
   } catch (error) {
     console.error('Save Stage configuration failed:', error)
-    setupError.value = t(savingRefereeCount ? 'wiz_ref_count_save_failed' : 'msg_stage_save_fail')
+    setupError.value = t(
+      canEditStageStructure.value ? 'msg_stage_save_fail' : 'wiz_group_settings_save_failed'
+    )
   } finally {
     isSavingStages.value = false
   }
@@ -837,11 +865,12 @@ const requestStageCompletion = () => {
 }
 
 const completeCurrentStage = async () => {
-  if (!currentEditStage.value || stageHasUnfinished.value || isCompletingStage.value) return
+  if (!currentEditStage.value || stageHasUnfinished.value || saveBlocked.value) return
   isCompletingStage.value = true
   setupError.value = ''
   try {
     const stageId = currentEditStage.value.id
+    await saveGroupSettings()
     await store.completeStage(stageId)
     showStageCompletion.value = false
     await loadStageDrafts(stageId)
@@ -901,30 +930,21 @@ const refreshRunSelection = () => {
 const refreshBindingSlots = () => {
   const group = selectedGroupToRun.value
   if (!group) return
-  const draft = groupBindingDrafts.get(groupBindingKey())
-  const effectiveGroupBindings = draft?.devicesEdited ? draft.referees : group.referees
-  if (effectiveGroupBindings.some(hasDeviceBinding)) previousGroupBindings = effectiveGroupBindings
-  const fallback =
-    previousGroupBindings ??
-    matchStore.competitionProgress.refereeDefaults ??
+  bindings.value = bindingHistory.resolve(
+    selectedStageIdToRun.value,
+    group,
+    matchStore.competitionProgress.refereeDefaults,
     stageDrafts.value
-      .flatMap((stage) => stage.groups)
-      .find((candidate) => candidate.referees.some(hasDeviceBinding))?.referees ??
-    []
-  bindings.value = resolveGroupBindings(group, fallback, draft)
+  )
 }
 
-const groupBindingKey = () =>
-  JSON.stringify([selectedStageIdToRun.value, selectedGroupNameToRun.value])
-
 const rememberGroupBindings = (devicesEdited = false) => {
-  const key = groupBindingKey()
-  const referees = bindings.value.map((binding) => ({ ...binding }))
-  groupBindingDrafts.set(key, {
-    referees,
-    devicesEdited: devicesEdited || Boolean(groupBindingDrafts.get(key)?.devicesEdited)
-  })
-  if (devicesEdited && referees.some(hasDeviceBinding)) previousGroupBindings = referees
+  bindingHistory.remember(
+    selectedStageIdToRun.value,
+    selectedGroupNameToRun.value,
+    bindings.value,
+    devicesEdited
+  )
 }
 
 const startScan = async (isRefresh = true) => {
@@ -1093,7 +1113,7 @@ const finishSetup = async () => {
   const targetStageId = selectedStageToRun.value.id
   const groupName = selectedGroupToRun.value.name
   const referees = bindings.value.map((binding) => ({ ...binding }))
-  const saveDeviceBindings = Boolean(groupBindingDrafts.get(groupBindingKey())?.devicesEdited)
+  const saveDeviceBindings = bindingHistory.hasDeviceEdits(targetStageId, groupName)
   setupError.value = ''
   connectionCancelled = false
   isPreparing.value = true
@@ -1186,7 +1206,12 @@ const enterScoring = async () => {
 .section-heading { min-height: 42px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; h2 { margin-top: 0; } }
 .btn-complete-stage { min-height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--workbench-success); border-radius: 4px; background: var(--workbench-success-soft); color: var(--workbench-success); cursor: pointer; }
 .btn-complete-stage:disabled { opacity: 0.5; cursor: not-allowed; }
-.stage-manager .manager-layout { height: 430px; display: grid; grid-template-columns: 190px 170px minmax(330px, 1fr); gap: 12px; }
+.stage-manager .manager-layout {
+  height: clamp(430px, 58vh, 560px);
+  display: grid;
+  grid-template-columns: 190px 170px minmax(330px, 1fr);
+  gap: 12px;
+}
 .stage-sidebar, .group-sidebar { min-width: 0; border: 1px solid var(--workbench-border); background: var(--workbench-surface); display: flex; flex-direction: column; }
 .list-header { padding: 10px; background: var(--workbench-surface-raised); color: var(--workbench-text-secondary); font-size: 0.82rem; font-weight: bold; text-align: center; }
 .entity-list { min-height: 0; flex: 1; overflow-y: auto; }
@@ -1199,6 +1224,26 @@ const enterScoring = async () => {
 .main-edit { min-width: 0; box-sizing: border-box; background: var(--workbench-surface); padding: 18px; border: 1px solid var(--workbench-border-subtle); display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden; }
 .stage-fields { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 12px; }
 .attempts-field input { text-align: center; }
+.main-edit {
+  .form-group,
+  .edit-header {
+    margin-bottom: 12px;
+  }
+  .save-group-settings {
+    align-self: flex-start;
+    margin-bottom: 12px;
+    padding: 6px 12px;
+    background: var(--workbench-surface-raised);
+    color: var(--workbench-text);
+    border: 1px solid var(--workbench-border);
+    border-radius: 4px;
+    cursor: pointer;
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+  }
+}
 .edit-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 1px solid var(--workbench-border-subtle); }
 .label-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; label { margin-bottom: 0; } }
 .btn-import-mini { background: var(--workbench-surface); border: 1px solid var(--workbench-accent); color: var(--workbench-accent); padding: 3px 8px; border-radius: 4px; font-size: 0.8rem; cursor: pointer; display: flex; align-items: center; gap: 4px; transition: all 0.2s; &:hover:not(:disabled) { background: var(--workbench-accent); color: white; } &:disabled { opacity: 0.45; cursor: default; } }

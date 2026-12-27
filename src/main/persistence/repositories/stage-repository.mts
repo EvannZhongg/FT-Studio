@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { StageConfigInput } from '../../../shared/contracts/stage.mts'
+import {
+  DEFAULT_GROUP_SETTINGS,
+  normalizeGroupSettings,
+  sameGroupSettings
+} from '../../../shared/group-settings.mts'
 import type {
   CompetitionStageConfig,
   CompetitionStatus,
+  StageConfigInput,
   StageStatus
 } from '../../../shared/contracts/stage.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
 import { stableDatabaseId } from '../sqlite/ids.mts'
-import { readStageGroups, replaceStageGraph } from '../sqlite/stage-graph.mts'
+import { groupSettingValues, readStageGroups, replaceStageGraph } from '../sqlite/stage-graph.mts'
 
 interface StageRow {
   id: string
@@ -18,6 +23,7 @@ interface StageRow {
   position: number
   status: StageStatus
   attempts: number
+  group_defaults: string
 }
 
 export class StageRepository {
@@ -48,11 +54,18 @@ export class StageRepository {
       database
         .prepare(
           `
-          INSERT INTO stages (id, competition_id, name, position, status, attempts)
-          VALUES (?, ?, ?, ?, 'draft', ?)
+          INSERT INTO stages (id, competition_id, name, position, status, attempts, group_defaults)
+          VALUES (?, ?, ?, ?, 'draft', ?, ?)
         `
         )
-        .run(stageId, competitionId, input.name, Number(row.position), input.attempts)
+        .run(
+          stageId,
+          competitionId,
+          input.name,
+          Number(row.position),
+          input.attempts,
+          JSON.stringify(input.groupDefaults ?? DEFAULT_GROUP_SETTINGS)
+        )
       replaceStageGraph(database, competitionId, stageId, input.attempts, input.groups)
       this.touchCompetition(database, competitionId)
       database.exec('COMMIT')
@@ -71,13 +84,18 @@ export class StageRepository {
       if (stage.competition_status === 'draft' && stage.status === 'draft') {
         if (this.countEvents(database, stageId) > 0) throw new Error('STAGE_STRUCTURE_LOCKED')
         this.assertUniqueName(database, stage.competition_id, input.name, stageId)
-        database
-          .prepare('UPDATE stages SET name = ?, attempts = ? WHERE id = ?')
-          .run(input.name, input.attempts, stageId)
         replaceStageGraph(database, stage.competition_id, stageId, input.attempts, input.groups)
       } else {
-        this.updateUnplayedGroupRefereeCounts(database, stage, input)
+        this.updateGroupSettings(database, stage, input)
       }
+      database
+        .prepare('UPDATE stages SET name = ?, attempts = ?, group_defaults = ? WHERE id = ?')
+        .run(
+          input.name,
+          input.attempts,
+          input.groupDefaults ? JSON.stringify(input.groupDefaults) : stage.group_defaults,
+          stageId
+        )
       this.touchCompetition(database, stage.competition_id)
       database.exec('COMMIT')
     } catch (error) {
@@ -87,7 +105,7 @@ export class StageRepository {
     return this.requireConfig(stageId)
   }
 
-  private updateUnplayedGroupRefereeCounts(
+  private updateGroupSettings(
     database: DatabaseSync,
     stage: StageRow,
     input: StageConfigInput
@@ -112,21 +130,22 @@ export class StageRepository {
         JSON.stringify(group.referees) !== JSON.stringify(expectedReferees)
       )
         throw new Error('STAGE_STRUCTURE_LOCKED')
-      if (group.refCount === stored.refCount) continue
+      if (sameGroupSettings(group, stored)) continue
 
       const result = database
         .prepare(
           `
-        UPDATE competition_groups AS g SET referee_count = ?
-        WHERE g.stage_id = ? AND g.name = ? AND NOT EXISTS (
+        UPDATE competition_groups AS g
+        SET referee_count = ?, scale_ratio = ?, penalty_enabled = ?, custom_fields = ?
+        WHERE g.stage_id = ? AND g.name = ? AND (g.referee_count = ? OR NOT EXISTS (
           SELECT 1 FROM contestants p JOIN match_sessions m ON m.contestant_id = p.id
           WHERE p.group_id = g.id AND (m.status IN ('active', 'completed') OR EXISTS (
             SELECT 1 FROM score_events e WHERE e.match_session_id = m.id
           ))
-        )
+        ))
       `
         )
-        .run(group.refCount, stage.id, group.name)
+        .run(...groupSettingValues(group), stage.id, group.name, group.refCount)
       if (Number(result.changes) !== 1) throw new Error('STAGE_GROUP_REFEREE_COUNT_LOCKED')
     }
   }
@@ -329,6 +348,7 @@ export class StageRepository {
       position: Number(row.position),
       status: row.status,
       attempts: Number(row.attempts),
+      groupDefaults: normalizeGroupSettings(JSON.parse(row.group_defaults)),
       groups: readStageGroups(database, row.id)
     }
   }

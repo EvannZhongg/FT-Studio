@@ -45,7 +45,7 @@
           </div>
         </div>
 
-        <RefereeScoreDisplay :referee="referee" :mode="displayMode" />
+        <RefereeScoreDisplay :referee="referee" :mode="displayMode" :show-penalty="showPenalty" />
       </article>
     </div>
     <div v-else class="score-empty">{{ $t('media_score_empty') }}</div>
@@ -62,6 +62,7 @@ const props = defineProps({
   referees: { type: Object, default: () => ({}) },
   contestant: { type: String, default: '' },
   showHeader: { type: Boolean, default: true },
+  showPenalty: { type: Boolean, default: true },
   displayMode: { type: String, default: null },
   draggable: { type: Boolean, default: false },
   positionKey: { type: String, default: '' },

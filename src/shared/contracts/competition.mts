@@ -1,6 +1,7 @@
 export type CompetitionMode = 'FREE' | 'TOURNAMENT'
 export type CompetitionRefereeMode = 'SINGLE' | 'DUAL'
 import type { MediaBinding } from '../media/media-contract.mts'
+import type { GroupSettingsState } from '../group-settings.mts'
 
 export interface CompetitionRefereeConfig {
   index: number
@@ -10,9 +11,8 @@ export interface CompetitionRefereeConfig {
   secondaryDeviceId: string
 }
 
-export interface CompetitionGroupConfig {
+export interface CompetitionGroupConfig extends GroupSettingsState {
   name: string
-  refCount: number
   players: string[]
   referees: CompetitionRefereeConfig[]
   refereeBindingsCleared?: true

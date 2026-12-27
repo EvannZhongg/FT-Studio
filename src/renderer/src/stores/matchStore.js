@@ -26,6 +26,15 @@ export const useMatchStore = defineStore('match', {
     competitionProgress: { lastContext: null, attempts: [] }
   }),
 
+  getters: {
+    showLivePenalty(state) {
+      const group = useCompetitionStore().activeGroups.find(
+        ({ name }) => name === state.currentContext.groupName
+      )
+      return group?.penaltyEnabled !== false
+    }
+  },
+
   actions: {
     clearLocalState() {
       this.referees = {}

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { customSettings, normalizeGroupSettings } from '../../../shared/group-settings.mts'
 import type {
   CompetitionGroupConfig,
   CompetitionRefereeConfig
@@ -9,7 +10,8 @@ export function readStageGroups(database: DatabaseSync, stageId: string): Compet
   const groupRows = database
     .prepare(
       `
-      SELECT g.id, g.name, g.referee_count, cleared.group_id IS NOT NULL AS bindings_cleared
+      SELECT g.id, g.name, g.referee_count, cleared.group_id IS NOT NULL AS bindings_cleared,
+        g.scale_ratio, g.penalty_enabled, g.custom_fields
       FROM competition_groups g
       LEFT JOIN group_referee_bindings_cleared cleared ON cleared.group_id = g.id
       WHERE g.stage_id = ? ORDER BY g.position
@@ -19,6 +21,9 @@ export function readStageGroups(database: DatabaseSync, stageId: string): Compet
     id: string
     name: string
     referee_count: number
+    scale_ratio: number
+    penalty_enabled: number
+    custom_fields: string
     bindings_cleared: number
   }>
   return groupRows.map((group) => {
@@ -42,6 +47,9 @@ export function readStageGroups(database: DatabaseSync, stageId: string): Compet
     return {
       name: group.name,
       refCount: Number(group.referee_count),
+      scaleRatio: group.scale_ratio,
+      penaltyEnabled: Boolean(group.penalty_enabled),
+      ...customSettings(JSON.parse(group.custom_fields)),
       players: players.map((player) => player.name),
       ...(group.bindings_cleared ? { refereeBindingsCleared: true as const } : {}),
       referees: referees.map((referee) => ({
@@ -84,6 +92,11 @@ export function filterResultRoster(
   }))
 }
 
+export function groupSettingValues(group: CompetitionGroupConfig) {
+  const { refCount, scaleRatio, penaltyEnabled } = normalizeGroupSettings(group)
+  return [refCount, scaleRatio, Number(penaltyEnabled), JSON.stringify(group.customSettings ?? [])]
+}
+
 export function replaceStageGraph(
   database: DatabaseSync,
   competitionId: string,
@@ -103,11 +116,12 @@ export function replaceStageGraph(
     database
       .prepare(
         `
-        INSERT INTO competition_groups (id, stage_id, name, position, referee_count)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO competition_groups
+          (id, stage_id, name, position, referee_count, scale_ratio, penalty_enabled, custom_fields)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `
       )
-      .run(groupId, stageId, group.name, groupPosition, group.refCount)
+      .run(groupId, stageId, group.name, groupPosition, ...groupSettingValues(group))
     group.players.forEach((playerName, playerPosition) => {
       const contestantId = stableDatabaseId(
         competitionId,

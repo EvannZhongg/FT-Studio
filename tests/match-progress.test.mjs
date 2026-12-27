@@ -12,11 +12,12 @@ import {
   getRunContext,
   nextGroupOptions
 } from '../src/renderer/src/features/competitions/progress.mjs'
+import { createFreeModeStageInput } from '../src/renderer/src/features/competitions/stageDrafts.mjs'
 import {
-  createFreeModeStageInput,
+  createBindingHistory,
   createRefereeBindings,
   resolveGroupBindings
-} from '../src/renderer/src/features/competitions/stageDrafts.mjs'
+} from '../src/renderer/src/features/competitions/refereeInheritance.mjs'
 
 const roots = []
 
@@ -109,6 +110,31 @@ test('setup and group advance inherit counters while respecting names and explic
   assert.deepEqual(resolveGroupBindings(group, [], draft), [{ ...defaults[0], name: 'Renamed' }])
   const free = createFreeModeStageInput(1, { referees: createRefereeBindings(2, defaults) })
   assert.deepEqual(free.groups[0].referees, defaults)
+})
+
+test('device history separates per-group edits, names and explicit clears across stages', () => {
+  const history = createBindingHistory()
+  const empty = { ...group, referees: [] }
+  const initial = history.resolve('one', empty, group.referees, [])
+  initial[0].name = 'Local judge'
+  history.remember('one', empty.name, initial)
+  assert.equal(history.hasDeviceEdits('one', empty.name), false)
+  const other = history.resolve('two', empty, group.referees, [])
+  assert.equal(other[0].name, 'Judge A')
+  other[0].primaryDeviceId = 'other-counter'
+  history.remember('two', empty.name, other, true)
+  const local = history.resolve('one', empty, group.referees, [])
+  assert.equal(local[0].primaryDeviceId, 'other-counter')
+  assert.equal(local[0].name, 'Local judge')
+  local[0].primaryDeviceId = ''
+  history.remember('one', empty.name, local, true)
+  assert.equal(history.hasDeviceEdits('one', empty.name), true)
+  assert.equal(history.resolve('one', empty, group.referees, [])[0].primaryDeviceId, '')
+  assert.equal(
+    history.resolve('two', empty, group.referees, [])[0].primaryDeviceId,
+    'other-counter'
+  )
+  assert.equal(group.referees[0].primaryDeviceId, 'device-primary')
 })
 
 function createFixture() {

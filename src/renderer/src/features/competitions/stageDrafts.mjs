@@ -1,7 +1,18 @@
-export function createGroupDraft(index = 0, mode = 'TOURNAMENT') {
+import {
+  DEFAULT_GROUP_SETTINGS,
+  customSettings,
+  normalizeGroupSettings
+} from '../../../../shared/group-settings.mts'
+
+export function createGroupDraft(
+  index = 0,
+  mode = 'TOURNAMENT',
+  defaults = DEFAULT_GROUP_SETTINGS
+) {
   return {
     name: mode === 'FREE' && index === 0 ? 'Free Mode' : `Group ${index + 1}`,
-    refCount: mode === 'FREE' ? 1 : 3,
+    ...defaults,
+    refCount: mode === 'FREE' ? 1 : defaults.refCount,
     rawPlayers: 'Player 1',
     players: ['Player 1'],
     referees: []
@@ -27,6 +38,7 @@ export function createFreeModeStageInput(refCount = 1, existing = {}) {
     groups: [
       {
         name: 'Free Mode',
+        ...DEFAULT_GROUP_SETTINGS,
         refCount: count,
         ...(existing.refereeBindingsCleared ? { refereeBindingsCleared: true } : {}),
         players,
@@ -36,48 +48,21 @@ export function createFreeModeStageInput(refCount = 1, existing = {}) {
   }
 }
 
-export function createRefereeBindings(refCount, referees) {
-  const byIndex = new Map(referees.map((referee) => [referee.index, referee]))
-  return Array.from({ length: refCount }, (_, position) => {
-    const index = position + 1
-    return {
-      index,
-      name: `Referee ${index}`,
-      mode: 'SINGLE',
-      primaryDeviceId: '',
-      secondaryDeviceId: '',
-      ...byIndex.get(index)
-    }
-  })
-}
-
-export const hasDeviceBinding = ({ primaryDeviceId, secondaryDeviceId }) =>
-  Boolean(primaryDeviceId || secondaryDeviceId)
-
-export function resolveGroupBindings(group, defaults = [], draft) {
-  const local = draft?.devicesEdited ? draft.referees : group.referees
-  const useLocal =
-    draft?.devicesEdited || group.refereeBindingsCleared || local.some(hasDeviceBinding)
-  const bindings = createRefereeBindings(group.refCount, useLocal ? local : defaults)
-  const names = draft?.referees ?? group.referees
-  if (!useLocal || names !== local) {
-    const savedNames = new Map(names.map(({ index, name }) => [index, name]))
-    for (const binding of bindings) binding.name = savedNames.get(binding.index) ?? binding.name
-  }
-  return bindings
-}
-
 export function toStageDraft(stage, mode = 'TOURNAMENT') {
+  const groupDefaults = { ...DEFAULT_GROUP_SETTINGS, ...stage.groupDefaults }
   const groups = (stage.groups || []).map((group) => ({
+    ...groupDefaults,
     ...group,
+    ...customSettings(group.customSettings),
     referees: (group.referees || []).map((referee) => ({ ...referee })),
     players: [...(group.players || [])],
     rawPlayers: (group.players || []).join('\n')
   }))
   return {
     ...stage,
+    groupDefaults,
     attempts: Number(stage.attempts) || 1,
-    groups: groups.length > 0 ? groups : [createGroupDraft(0, mode)]
+    groups: groups.length > 0 ? groups : [createGroupDraft(0, mode, groupDefaults)]
   }
 }
 
@@ -85,9 +70,11 @@ export function toStageInput(stage) {
   return {
     name: String(stage.name || '').trim(),
     attempts: Number(stage.attempts),
+    groupDefaults: { ...stage.groupDefaults },
     groups: stage.groups.map((group) => ({
       name: String(group.name || '').trim(),
-      refCount: Number(group.refCount),
+      ...normalizeGroupSettings(group),
+      ...customSettings(group.customSettings),
       ...(group.refereeBindingsCleared ? { refereeBindingsCleared: true } : {}),
       players: String(group.rawPlayers || '')
         .split('\n')

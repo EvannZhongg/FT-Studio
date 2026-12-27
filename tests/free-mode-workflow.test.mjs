@@ -49,6 +49,8 @@ test('runs the Free Mode graph through SQLite score, replay, report and export q
     assert.deepEqual(config.groups[0], {
       name: 'Free Mode',
       refCount: 2,
+      scaleRatio: 60,
+      penaltyEnabled: true,
       players: ['Player 1'],
       referees
     })

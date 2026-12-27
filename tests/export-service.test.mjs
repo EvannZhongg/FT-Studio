@@ -14,6 +14,7 @@ import {
 } from '../src/main/application/exports/export-service.mts'
 import { LocalDatabase } from '../src/main/persistence/local-database.mts'
 import { normalizeMediaUrl } from '../src/shared/media/normalize-media-url.mts'
+import { scaledReportRows } from '../src/shared/report-scores.mts'
 
 const roots = []
 
@@ -74,7 +75,9 @@ function createFixture() {
   const written = []
   const exports = new ExportService(
     {
-      getSnapshot: (sourceKey, stageId) => database.getCompetitionExportSnapshot(sourceKey, stageId)
+      getSnapshot: (sourceKey, stageId) =>
+        database.getCompetitionExportSnapshot(sourceKey, stageId),
+      getReport: (sourceKey, stageId) => database.getReport(sourceKey, stageId)
     },
     {
       write: async (outputPath, data) => {
@@ -383,6 +386,60 @@ test('generates raw and scaled report CSV with escaping and dual-referee penalti
   }
 })
 
+test('scaled reports break penalty ties upward and count missing dual scores as zero', () => {
+  const group = {
+    name: 'Final',
+    players: ['Alice', 'Bob'],
+    refCount: 3,
+    referees: [1, 2, 3].map((index) => ({ index, mode: 'DUAL' }))
+  }
+  const scores = {
+    Final: {
+      Alice: { 1: { total: 10, penalty: 4 }, 2: { total: 20, penalty: 2 } },
+      Bob: { 1: { total: 10, penalty: 3 } }
+    }
+  }
+  const [alice, bob] = scaledReportRows(group, scores, 82.5, true)
+  assert.equal(alice.finalScore, 51)
+  assert.equal(bob.finalScore, 27.5)
+  assert.equal(scaledReportRows(group, scores, 82.5, false)[0].finalScore, 55)
+})
+
+test('both CSV views use the latest saved score when two events have the same timestamp', () => {
+  const { database, competition, exports } = createFixture()
+  try {
+    const request = {
+      sourceKey: competition.id,
+      groupName: 'Final',
+      scaleRatio: 82.5,
+      includePenalty: true
+    }
+    for (const [eventId, total, penalty] of [
+      ['z-first', 8, 1],
+      ['a-last', 12, 3]
+    ]) {
+      appendEvent(database, competition.id, {
+        groupName: request.groupName,
+        contestantName: 'Bob',
+        refereeIndex: 2,
+        eventId,
+        systemTime: '2026-12-27T10:00:00.000Z',
+        deviceTimestampMs: 100,
+        totalPlus: total,
+        totalMinus: 0,
+        currentTotal: total,
+        majorPenalty: penalty
+      })
+    }
+    assert.equal(database.getReport(competition.id).scores.Final.Bob[2].total, 12)
+    const csv = (view) => strFromU8(exports.buildReport({ ...request, view }).data)
+    assert.match(csv('RAW'), /Bob,-,12 \(\+12\/-0\/-3\),6\.00/)
+    assert.match(csv('SCALED'), /1,Bob,0\.00,82\.50,3,38\.25/)
+  } finally {
+    database.close()
+  }
+})
+
 test('reads and exports only the selected stage when group and player names repeat', () => {
   const { database, competition, exports } = createFixture()
   try {
@@ -449,12 +506,17 @@ test('reads and exports only the selected stage when group and player names repe
     assert.match(strFromU8(csv.data), /"Alice, Jr",27/)
     assert.doesNotMatch(strFromU8(csv.data), /Bob/)
 
-    const details = exports.buildDetails({
+    const detailRequest = {
       scope: { sourceKey, stageId, groupNames: [groupName], contestantNames: [contestantName] },
       includeCsv: true,
-      includeSrt: false,
+      includeSrt: true,
       srtMode: 'TOTAL'
-    })
+    }
+    const details = exports.buildDetails(detailRequest)
+    assert.throws(
+      () => exports.buildDetails({ ...detailRequest, includeCsv: false }),
+      /EXPORT_NO_DATA/
+    )
     const logs = Object.values(unzipSync(details.data))
     assert.equal(logs.length, 1)
     assert.match(strFromU8(logs[0]), /0\.000,27,0,27,0/)

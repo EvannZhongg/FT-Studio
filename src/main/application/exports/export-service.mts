@@ -1,4 +1,7 @@
 import { strToU8, zipSync } from 'fflate'
+import { isScaleRatio } from '../../../shared/group-settings.mts'
+import type { ReportResult } from '../../../shared/ipc-contract'
+import { rawReportRows, scaledReportRows } from '../../../shared/report-scores.mts'
 import type {
   DetailExportRequest,
   ExportErrorCode,
@@ -24,8 +27,6 @@ export interface ExportScoreEvent {
 
 export interface ExportRefereeEvents {
   index: number
-  name: string
-  mode: 'SINGLE' | 'DUAL'
   events: ExportScoreEvent[]
 }
 
@@ -36,7 +37,6 @@ export interface ExportContestantSnapshot {
 
 export interface ExportGroupSnapshot {
   name: string
-  refCount: number
   contestants: ExportContestantSnapshot[]
 }
 
@@ -54,6 +54,7 @@ export interface ExportArtifact {
 
 export interface ExportRepository {
   getSnapshot(sourceKey: string, stageId?: string): CompetitionExportSnapshot | null
+  getReport(sourceKey: string, stageId?: string): ReportResult | null
 }
 
 export interface ExportFileWriter {
@@ -81,13 +82,16 @@ export class ExportService {
 
   buildDetails(request: unknown): ExportArtifact {
     const normalized = normalizeDetailRequest(request)
-    const snapshot = this.requireSnapshot(normalized.scope.sourceKey, normalized.scope.stageId)
+    const snapshot = this.repository.getSnapshot(
+      normalized.scope.sourceKey,
+      normalized.scope.stageId
+    )
+    if (!snapshot) throw new ExportServiceError('EXPORT_COMPETITION_NOT_FOUND')
     const groups = selectGroups(snapshot, normalized.scope)
     const files: Record<string, Uint8Array> = {}
     const usedGroups = new Set<string>()
     const matchedContestants = new Set<string>()
     const matchedReferees = new Set<number>()
-    let eventCount = 0
 
     for (const group of groups) {
       const groupPath = uniqueFileSegment(group.name, usedGroups, 'Group')
@@ -98,18 +102,15 @@ export class ExportService {
         for (const referee of selectReferees(contestant, normalized.scope)) {
           matchedReferees.add(referee.index)
           if (referee.events.length === 0) continue
-          eventCount += referee.events.length
           if (normalized.includeCsv) {
             files[`${groupPath}/${contestantPath}/Ref${referee.index}_Log.csv`] = encodeCsv(
               buildLogCsv(referee.events)
             )
           }
           if (normalized.includeSrt) {
-            const alignedEvents = referee.events.filter(
-              (event) => event.mediaSyncStatus === 'aligned' && event.mediaTimeMs != null
-            )
             const versions = new Map<string, ExportScoreEvent[]>()
-            for (const event of alignedEvents) {
+            for (const event of referee.events) {
+              if (!isAligned(event)) continue
               const version =
                 event.mediaBindingVersionId ||
                 `${event.mediaProvider}:${event.mediaId}:${event.mediaSegment}`
@@ -117,16 +118,10 @@ export class ExportService {
               values.push(event)
               versions.set(version, values)
             }
-            if (versions.size <= 1) {
-              files[
-                `${groupPath}/${contestantPath}/Ref${referee.index}_${normalized.srtMode}.srt`
-              ] = strToU8(buildSrt(alignedEvents, normalized.srtMode))
-            } else {
-              for (const [version, versionEvents] of versions) {
-                files[
-                  `${groupPath}/${contestantPath}/Ref${referee.index}_${normalized.srtMode}_${sanitizeFileSegment(version, 'Version')}.srt`
-                ] = strToU8(buildSrt(versionEvents, normalized.srtMode))
-              }
+            for (const [version, versionEvents] of versions) {
+              const suffix = versions.size > 1 ? `_${sanitizeFileSegment(version, 'Version')}` : ''
+              const file = `${groupPath}/${contestantPath}/Ref${referee.index}_${normalized.srtMode}${suffix}.srt`
+              files[file] = strToU8(buildSrt(versionEvents, normalized.srtMode))
             }
           }
         }
@@ -139,7 +134,7 @@ export class ExportService {
     ) {
       throw new ExportServiceError('EXPORT_SCOPE_NOT_FOUND')
     }
-    if (eventCount === 0) throw new ExportServiceError('EXPORT_NO_DATA')
+    if (Object.keys(files).length === 0) throw new ExportServiceError('EXPORT_NO_DATA')
     return {
       fileName: `Details_${fileNameFromScope(snapshot, normalized.scope)}.zip`,
       mimeType: 'application/zip',
@@ -149,12 +144,11 @@ export class ExportService {
 
   buildReport(request: unknown): ExportArtifact {
     const normalized = normalizeReportRequest(request)
-    const snapshot = this.requireSnapshot(normalized.sourceKey, normalized.stageId)
-    const matches = snapshot.groups.filter((group) => group.name === normalized.groupName)
-    if (matches.length !== 1) throw new ExportServiceError('EXPORT_SCOPE_NOT_FOUND')
-    const csv = buildReportCsv(matches[0], normalized)
+    const report = this.repository.getReport(normalized.sourceKey, normalized.stageId)
+    if (!report) throw new ExportServiceError('EXPORT_COMPETITION_NOT_FOUND')
+    const csv = buildReportCsv(report, normalized)
     return {
-      fileName: `${sanitizeFileSegment(matches[0].name, 'Group')}_${normalized.view.toLowerCase()}.csv`,
+      fileName: `${sanitizeFileSegment(normalized.groupName, 'Group')}_${normalized.view.toLowerCase()}.csv`,
       mimeType: 'text/csv',
       data: encodeCsv(csv)
     }
@@ -169,12 +163,6 @@ export class ExportService {
     } catch (error) {
       throw new ExportServiceError(mapWriteError(error))
     }
-  }
-
-  private requireSnapshot(sourceKey: string, stageId?: string): CompetitionExportSnapshot {
-    const snapshot = this.repository.getSnapshot(sourceKey, stageId)
-    if (!snapshot) throw new ExportServiceError('EXPORT_COMPETITION_NOT_FOUND')
-    return snapshot
   }
 }
 
@@ -215,10 +203,16 @@ export function buildLogCsv(events: ExportScoreEvent[]): string {
   return rows.map(csvRow).join('\n')
 }
 
+type AlignedEvent = ExportScoreEvent & { mediaTimeMs: number }
+
+function isAligned(event: ExportScoreEvent): event is AlignedEvent {
+  return event.mediaSyncStatus === 'aligned' && event.mediaTimeMs != null
+}
+
 export function buildSrt(events: ExportScoreEvent[], mode: ExportSrtMode): string {
   const normalized = normalizeEvents(events)
-    .filter((event) => event.mediaSyncStatus === 'aligned' && event.mediaTimeMs != null)
-    .sort((left, right) => mediaTimelineMs(left) - mediaTimelineMs(right))
+    .filter(isAligned)
+    .sort((left, right) => left.mediaTimeMs - right.mediaTimeMs)
   if (normalized.length === 0) return ''
   if (mode !== 'TOTAL' && mode !== 'SPLIT' && mode !== 'REALTIME') {
     throw new ExportServiceError('EXPORT_REQUEST_INVALID')
@@ -236,112 +230,51 @@ export function buildSrt(events: ExportScoreEvent[], mode: ExportSrtMode): strin
     .join('\n')
 }
 
-function buildReportCsv(group: ExportGroupSnapshot, request: ReportExportRequest): string {
-  const refereeIndexes = Array.from({ length: group.refCount }, (_, index) => index + 1)
-  const refereeNames = new Map<number, string>()
-  for (const contestant of group.contestants) {
-    for (const referee of contestant.referees) {
-      if (!refereeNames.has(referee.index)) refereeNames.set(referee.index, referee.name)
-    }
-  }
-
+function buildReportCsv(report: ReportResult, request: ReportExportRequest): string {
+  const group = report.config.groups.find(({ name }) => name === request.groupName)
+  if (!group) throw new ExportServiceError('EXPORT_SCOPE_NOT_FOUND')
+  const names = Array.from(
+    { length: group.refCount },
+    (_, index) =>
+      group.referees.find((referee) => referee.index === index + 1)?.name || `Referee ${index + 1}`
+  )
+  const rows: Array<Array<string | number>> = []
   if (request.view === 'RAW') {
-    const rows: Array<Array<string | number>> = [
-      [
-        'Contestant',
-        ...refereeIndexes.map((index) => refereeNames.get(index) || `Referee ${index}`),
-        'Average Score'
-      ]
-    ]
-    for (const contestant of group.contestants) {
-      const scores = refereeIndexes.map((index) => latestScore(contestant, index))
-      const average =
-        scores.reduce((total, score) => total + (score?.currentTotal || 0), 0) / group.refCount
+    rows.push(['Contestant', ...names, 'Average Score'])
+    for (const row of rawReportRows(group, report.scores)) {
       rows.push([
-        contestant.name,
-        ...scores.map((score) =>
-          score
-            ? `${score.currentTotal} (+${score.totalPlus}/-${score.totalMinus}/-${score.majorPenalty})`
-            : '-'
+        row.player,
+        ...row.scores.map((score) =>
+          score ? `${score.total} (+${score.plus}/-${score.minus}/-${score.penalty})` : '-'
         ),
-        average.toFixed(2)
+        row.average.toFixed(2)
       ])
     }
-    return rows.map(csvRow).join('\n')
-  }
-
-  const maxima = new Map<number, number>()
-  for (const index of refereeIndexes) {
-    maxima.set(
-      index,
-      Math.max(
-        0,
-        ...group.contestants.map((contestant) => latestScore(contestant, index)?.currentTotal || 0)
-      )
-    )
-  }
-  const scoreRows = group.contestants.map((contestant, position) => {
-    const scaledScores = refereeIndexes.map((index) => {
-      const maximum = maxima.get(index) || 0
-      const total = latestScore(contestant, index)?.currentTotal || 0
-      return maximum > 0 ? (total / maximum) * request.scaleRatio : 0
-    })
-    const penalty = request.includePenalty ? standardPenalty(contestant) : 0
-    return {
-      contestant: contestant.name,
-      position,
-      scaledScores,
-      penalty,
-      finalScore: scaledScores.reduce((total, score) => total + score, 0) / group.refCount - penalty
-    }
-  })
-  scoreRows.sort(
-    (left, right) => right.finalScore - left.finalScore || left.position - right.position
-  )
-  const rows: Array<Array<string | number>> = [
-    [
+  } else {
+    rows.push([
       'Rank',
       'Contestant',
-      ...refereeIndexes.map((index) => `${refereeNames.get(index) || `Referee ${index}`} (Scaled)`),
+      ...names.map((name) => `${name} (Scaled)`),
       ...(request.includePenalty ? ['Major Penalty'] : []),
       'Final Score'
-    ]
-  ]
-  scoreRows.forEach((row, index) => {
-    rows.push([
-      index + 1,
-      row.contestant,
-      ...row.scaledScores.map((score) => score.toFixed(2)),
-      ...(request.includePenalty ? [row.penalty] : []),
-      row.finalScore.toFixed(2)
     ])
-  })
+    const ranked = scaledReportRows(
+      group,
+      report.scores,
+      request.scaleRatio,
+      request.includePenalty
+    )
+    ranked.forEach((row, index) => {
+      rows.push([
+        index + 1,
+        row.player,
+        ...row.scaledScores.map((score) => score.toFixed(2)),
+        ...(request.includePenalty ? [row.penalty] : []),
+        row.finalScore.toFixed(2)
+      ])
+    })
+  }
   return rows.map(csvRow).join('\n')
-}
-
-function standardPenalty(contestant: ExportContestantSnapshot): number {
-  const penalties = contestant.referees
-    .filter((referee) => referee.mode === 'DUAL')
-    .map((referee) => latestEvent(referee.events)?.majorPenalty || 0)
-  if (penalties.length === 0) return 0
-  const counts = new Map<number, number>()
-  for (const penalty of penalties) counts.set(penalty, (counts.get(penalty) || 0) + 1)
-  const maximumFrequency = Math.max(...counts.values())
-  return Math.max(
-    ...[...counts].filter(([, count]) => count === maximumFrequency).map(([value]) => value)
-  )
-}
-
-function latestScore(
-  contestant: ExportContestantSnapshot,
-  refereeIndex: number
-): ExportScoreEvent | null {
-  const referee = contestant.referees.find((value) => value.index === refereeIndex)
-  return referee ? latestEvent(referee.events) : null
-}
-
-function latestEvent(events: ExportScoreEvent[]): ExportScoreEvent | null {
-  return events.length > 0 ? normalizeEvents(events).at(-1) || null : null
 }
 
 interface SrtEntry {
@@ -351,13 +284,13 @@ interface SrtEntry {
 }
 
 function buildStateSrtEntries(
-  events: ExportScoreEvent[],
+  events: AlignedEvent[],
   mode: Exclude<ExportSrtMode, 'REALTIME'>
 ): SrtEntry[] {
   const entries: SrtEntry[] = []
   let previous: number | string | null = null
   for (const event of events) {
-    const timestamp = mediaTimelineMs(event)
+    const timestamp = event.mediaTimeMs
     const comparison =
       mode === 'TOTAL' ? event.currentTotal : `${event.totalPlus}:${event.totalMinus}`
     if (comparison === previous) continue
@@ -374,7 +307,7 @@ function buildStateSrtEntries(
   return entries
 }
 
-function buildRealtimeSrtEntries(events: ExportScoreEvent[]): SrtEntry[] {
+function buildRealtimeSrtEntries(events: AlignedEvent[]): SrtEntry[] {
   let previous = { plus: 0, minus: 0 }
   if (Math.abs(events[0].totalPlus) > 1 || Math.abs(events[0].totalMinus) > 1) {
     previous = { plus: events[0].totalPlus, minus: events[0].totalMinus }
@@ -390,7 +323,7 @@ function buildRealtimeSrtEntries(events: ExportScoreEvent[]): SrtEntry[] {
     const minus = event.totalMinus - previous.minus
     previous = { plus: event.totalPlus, minus: event.totalMinus }
     if (plus === 0 && minus === 0) continue
-    const timestamp = mediaTimelineMs(event)
+    const timestamp = event.mediaTimeMs
     const current = bursts.at(-1)
     if (current && timestamp - current.lastMs < 300) {
       current.plus += plus
@@ -468,10 +401,7 @@ function normalizeReportRequest(value: unknown): ReportExportRequest {
     !isRecord(value) ||
     (value.view !== 'RAW' && value.view !== 'SCALED') ||
     typeof value.includePenalty !== 'boolean' ||
-    typeof value.scaleRatio !== 'number' ||
-    !Number.isFinite(value.scaleRatio) ||
-    value.scaleRatio < 1 ||
-    value.scaleRatio > 100
+    !isScaleRatio(value.scaleRatio)
   ) {
     throw new ExportServiceError('EXPORT_REQUEST_INVALID')
   }
@@ -592,13 +522,6 @@ function parseSystemTime(value: string): number {
   const parsed = Date.parse(value)
   if (!Number.isFinite(parsed)) throw new ExportServiceError('EXPORT_DATA_INVALID')
   return parsed
-}
-
-function mediaTimelineMs(event: ExportScoreEvent): number {
-  if (event.mediaSyncStatus === 'aligned' && event.mediaTimeMs != null) {
-    return event.mediaTimeMs
-  }
-  return parseSystemTime(event.systemTime)
 }
 
 function formatSrtTime(relativeMs: number): string {

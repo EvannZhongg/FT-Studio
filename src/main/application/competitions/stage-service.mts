@@ -1,5 +1,6 @@
 import type { CompetitionStageConfig, StageConfigInput } from '../../../shared/contracts/stage.mts'
 import { normalizeCompetitionGroups } from './competition-service.mts'
+import { normalizeGroupSettings } from '../../../shared/group-settings.mts'
 
 export interface StageRepository {
   list(competitionId: string): CompetitionStageConfig[]
@@ -84,6 +85,9 @@ export function normalizeStageInput(value: unknown): StageConfigInput {
     return {
       name,
       attempts: Number(value.attempts),
+      ...(value.groupDefaults === undefined
+        ? {}
+        : { groupDefaults: normalizeGroupSettings(value.groupDefaults) }),
       groups: normalizeCompetitionGroups(value.groups, { allowEmpty: true })
     }
   } catch {

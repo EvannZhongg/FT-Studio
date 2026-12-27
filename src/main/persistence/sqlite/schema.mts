@@ -1,5 +1,20 @@
+import { DEFAULT_GROUP_SETTINGS } from '../../../shared/group-settings.mts'
+
 export const LATEST_SCHEMA_VERSION = 6
 export const DATABASE_APPLICATION_ID = 0x4654454e
+
+export const GROUP_SETTINGS_MIGRATION = `
+  BEGIN IMMEDIATE;
+  ALTER TABLE stages ADD COLUMN group_defaults TEXT NOT NULL
+    DEFAULT '${JSON.stringify(DEFAULT_GROUP_SETTINGS)}' CHECK (json_valid(group_defaults));
+  ALTER TABLE competition_groups ADD COLUMN scale_ratio REAL NOT NULL
+    DEFAULT ${DEFAULT_GROUP_SETTINGS.scaleRatio} CHECK (scale_ratio BETWEEN 1 AND 100);
+  ALTER TABLE competition_groups ADD COLUMN penalty_enabled INTEGER NOT NULL
+    DEFAULT ${Number(DEFAULT_GROUP_SETTINGS.penaltyEnabled)} CHECK (penalty_enabled IN (0, 1));
+  ALTER TABLE competition_groups ADD COLUMN custom_fields TEXT NOT NULL
+    DEFAULT '[]' CHECK (json_valid(custom_fields));
+  COMMIT;
+`
 
 export const REFEREE_BINDING_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS competition_referee_defaults (

@@ -2,7 +2,18 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import { createScoreDisplayModel } from '../src/renderer/src/features/scoring/scoreDisplay.mjs'
+import {
+  createScoreDisplayModel,
+  realtimeIncrements
+} from '../src/renderer/src/features/scoring/scoreDisplay.mjs'
+
+test('a penalty alone is a visible realtime increment unless hidden or reset', () => {
+  const zero = { mode: 'DUAL', plus: 0, minus: 0, penalty: 0 }
+  const score = { ...zero, penalty: 2 }
+  assert.deepEqual(realtimeIncrements(score, zero, true), { plus: 0, minus: 0, penalty: 2 })
+  assert.equal(realtimeIncrements(score, zero, false), null)
+  assert.equal(realtimeIncrements(zero, score, true), null)
+})
 
 function source(path) {
   return readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')

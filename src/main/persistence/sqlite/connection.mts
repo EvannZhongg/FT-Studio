@@ -3,6 +3,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
   DATABASE_APPLICATION_ID,
+  GROUP_SETTINGS_MIGRATION,
   LATEST_SCHEMA_VERSION,
   REFEREE_BINDING_SCHEMA_SQL,
   SCHEMA_SQL
@@ -51,6 +52,10 @@ export class SqliteConnection {
       )
       if (initialize) database.exec(SCHEMA_SQL)
       database.exec(REFEREE_BINDING_SCHEMA_SQL)
+      const hasSettings = database
+        .prepare("SELECT 1 FROM pragma_table_info('stages') WHERE name = 'group_defaults'")
+        .get()
+      if (!hasSettings) database.exec(GROUP_SETTINGS_MIGRATION)
     } catch (error) {
       database.close()
       this.database = null

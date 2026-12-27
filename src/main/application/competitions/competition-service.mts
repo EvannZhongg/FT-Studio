@@ -1,3 +1,4 @@
+import { customSettings, normalizeGroupSettings } from '../../../shared/group-settings.mts'
 import type {
   CompetitionConfig,
   CompetitionGroupConfig,
@@ -113,15 +114,13 @@ export function hasSameCompetitionStructure(
 function normalizeGroup(value: unknown): CompetitionGroupConfig {
   if (!isRecord(value)) throw new Error('COMPETITION_CONFIG_INVALID')
   const name = normalizedText(value.name, 128)
+  const settings = normalizeGroupSettings(value)
   if (
-    !Number.isSafeInteger(value.refCount) ||
-    Number(value.refCount) < 1 ||
-    Number(value.refCount) > 32 ||
     !Array.isArray(value.players) ||
     value.players.length < 1 ||
     value.players.length > 2000 ||
     !Array.isArray(value.referees) ||
-    value.referees.length > Number(value.refCount)
+    value.referees.length > settings.refCount
   ) {
     throw new Error('COMPETITION_CONFIG_INVALID')
   }
@@ -135,7 +134,7 @@ function normalizeGroup(value: unknown): CompetitionGroupConfig {
   const refereeIndexes = new Set<number>()
   const deviceIds = new Set<string>()
   const referees = value.referees.map((referee) => {
-    const normalized = normalizeReferee(referee)
+    const normalized = normalizeReferee(referee, settings.refCount)
     if (refereeIndexes.has(normalized.index)) {
       throw new Error('COMPETITION_CONFIG_INVALID')
     }
@@ -149,7 +148,8 @@ function normalizeGroup(value: unknown): CompetitionGroupConfig {
   })
   return {
     name,
-    refCount: Number(value.refCount),
+    ...settings,
+    ...customSettings(value.customSettings),
     players,
     referees,
     ...(value.refereeBindingsCleared === true && deviceIds.size === 0
@@ -158,12 +158,12 @@ function normalizeGroup(value: unknown): CompetitionGroupConfig {
   }
 }
 
-function normalizeReferee(value: unknown): CompetitionRefereeConfig {
+function normalizeReferee(value: unknown, refCount: number): CompetitionRefereeConfig {
   if (
     !isRecord(value) ||
     !Number.isSafeInteger(value.index) ||
     Number(value.index) < 1 ||
-    Number(value.index) > 1000 ||
+    Number(value.index) > refCount ||
     (value.mode !== 'SINGLE' && value.mode !== 'DUAL')
   ) {
     throw new Error('COMPETITION_CONFIG_INVALID')
@@ -182,7 +182,8 @@ function normalizeReferee(value: unknown): CompetitionRefereeConfig {
 function structuralGroup(group: CompetitionGroupConfig): unknown {
   return {
     name: group.name,
-    refCount: group.refCount,
+    ...normalizeGroupSettings(group),
+    ...customSettings(group.customSettings),
     players: group.players,
     referees: group.referees.map(({ index, name, mode }) => ({ index, name, mode }))
   }

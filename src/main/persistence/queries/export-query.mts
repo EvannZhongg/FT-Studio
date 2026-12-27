@@ -76,13 +76,10 @@ export class ExportQuery {
         competitionName: config.name,
         groups: filterResultRoster(database, stage.stageId, config.groups).map((group) => ({
           name: group.name,
-          refCount: group.refCount,
           contestants: group.players.map((contestantName) => ({
             name: contestantName,
             referees: group.referees.map((referee) => ({
               index: referee.index,
-              name: referee.name,
-              mode: referee.mode,
               events: events.get(exportEventKey(group.name, contestantName, referee.index)) || []
             }))
           }))

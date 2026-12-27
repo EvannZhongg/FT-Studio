@@ -170,6 +170,7 @@
         </section>
         <ScoreOverlayPanel
           :referees="store.referees"
+          :show-penalty="store.showLivePenalty"
           :contestant="store.currentContext.contestantName"
           :display-mode="videoDisplayMode"
           :show-header="false"
@@ -180,25 +181,26 @@
     </div>
 
     <div v-else class="panels-container">
-      <div v-for="(ref, refKey) in store.referees" :key="refKey" class="score-card">
+      <div v-for="(referee, refKey) in store.referees" :key="refKey" class="score-card">
         <div class="card-top">
-          <div class="ref-name">{{ ref.name }}</div>
+          <div class="ref-name">{{ referee.name }}</div>
           <div class="status-indicators">
-            <div class="status-dot" :class="ref.status?.pri || 'disconnected'"></div>
+            <div class="status-dot" :class="referee.status?.pri || 'disconnected'"></div>
             <div
-              v-if="ref.status?.sec !== 'n/a'"
+              v-if="referee.status?.sec !== 'n/a'"
               class="status-dot"
-              :class="ref.status?.sec || 'disconnected'"
+              :class="referee.status?.sec || 'disconnected'"
             ></div>
           </div>
         </div>
-        <div class="score-main">{{ ref.total }}</div>
+        <div class="score-main">{{ referee.total }}</div>
 
         <div class="score-detail">
-          <span class="plus">+{{ ref.plus }}</span> / <span class="minus">-{{ ref.minus }}</span>
+          <span class="plus">+{{ referee.plus }}</span> /
+          <span class="minus">-{{ referee.minus }}</span>
 
-          <template v-if="ref.mode === 'DUAL' && ref.penalty > 0">
-            / <span class="penalty-text">-{{ ref.penalty }}</span>
+          <template v-if="store.showLivePenalty && referee.mode === 'DUAL' && referee.penalty > 0">
+            / <span class="penalty-text">-{{ referee.penalty }}</span>
           </template>
         </div>
       </div>
@@ -626,7 +628,7 @@ import {
   nextFreeContestantName,
   nextGroupOptions
 } from '../features/competitions/progress.mjs'
-import { resolveGroupBindings } from '../features/competitions/stageDrafts.mjs'
+import { resolveGroupBindings } from '../features/competitions/refereeInheritance.mjs'
 import MediaPlayer from './MediaPlayer.vue'
 import ScoreOverlayPanel from './ScoreOverlayPanel.vue'
 import ScoreDisplayModeSwitch from './ScoreDisplayModeSwitch.vue'

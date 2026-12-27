@@ -39,6 +39,7 @@ import { createScoreDisplayModel } from '../features/scoring/scoreDisplay.mjs'
 
 const props = defineProps({
   referee: { type: Object, required: true },
+  showPenalty: { type: Boolean, default: true },
   mode: { type: String, default: 'COMBINED' },
   scale: { type: Number, default: 1 }
 })
@@ -50,7 +51,7 @@ const scaleStyle = computed(() => ({
   '--score-font-scale': String(model.value.scale)
 }))
 const score = computed(() => model.value.score)
-const hasPenalty = computed(() => model.value.hasPenalty)
+const hasPenalty = computed(() => props.showPenalty && model.value.hasPenalty)
 </script>
 
 <style scoped>

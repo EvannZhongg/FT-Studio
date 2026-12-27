@@ -49,6 +49,12 @@ Select New Match from Dashboard or Competitions, enter a project name and choose
 
 ![Basic settings](images/03-setup.png)
 
+**Group scoring settings** The score ratio defaults to 60 and accepts values from 1 to 100. It applies only to scaled reports. Dual-device major penalties are visible by default. Turning off their display hides them on live cards, the video overlay and the floating window. Recording, reports and replays are unaffected.
+
+Referee count, score ratio and live penalty visibility are inherited independently. Sync is on by default. Editing a setting updates the stage default for new groups and groups marked “Inherited” for that setting. A group's referee count is locked once it has recorded scores or an active or completed attempt.
+
+Clear the sync checkbox before editing to change only the selected group. Later changes from other groups will leave that setting alone. Select “Use default” to resume inheritance for that setting.
+
 The buttons below the stage list add, move or delete stages. At least one stage must remain. Structure changes and draft deletion depend on the page's editing conditions. Save & Next persists the configuration and opens device binding.
 
 ![Stages and groups](images/04-stages.png)
@@ -148,7 +154,7 @@ Invalidation differs from deleting a project. In 2.0.1, the completed-contestant
 
 Open the project's chart icon from Dashboard or Competitions and choose a group on the left. Switch between Raw and Scaled views.
 
-Raw shows each referee's total, counts and major penalty; its average uses the configured referee count. Scaled normalizes each referee against their highest positive total in the group. Advanced Settings changes the ratio (default 60) and the major penalty option.
+Raw shows each referee's total, counts and major penalty. Its average uses the configured referee count. Scaled normalizes each referee against their highest positive total in the group. Selecting a stage or group loads that group's ratio. Advanced Settings lets you temporarily adjust the ratio for the current view and table CSV, and control major penalties independently.
 
 ![Example report: Alice 55.00, Bob 50.00](images/11-report.png)
 
@@ -160,7 +166,7 @@ Raw shows each referee's total, counts and major penalty; its average uses the c
 
 Missing results count as zero when scaling. Raw averages also use all configured referees rather than silently omitting missing ones. Negative results are possible.
 
-At ratio 60, Alice gets 60 and 60, minus 5 = 55. Bob gets 50 and 54, averaging 52, minus 2 = 50. The current report page has no stage or attempt filter and does not rank by best attempt. Verify repeated attempts, invalidated sessions and same-name groups across stages; use distinguishable group names across stages where possible.
+At ratio 60, Alice gets 60 and 60, minus 5 = 55. Bob gets 50 and 54, averaging 52, minus 2 = 50. In multi-stage events, select a stage in the sidebar. For repeated attempts, the report uses each referee's latest valid score.
 
 ## 11. Exporting CSV, SRT and ZIP
 

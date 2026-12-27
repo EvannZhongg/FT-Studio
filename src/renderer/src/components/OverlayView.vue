@@ -65,7 +65,7 @@
     </div>
 
     <div
-      v-for="(ref, refKey) in store.referees"
+      v-for="(referee, refKey) in store.referees"
       :key="refKey"
       class="score-card draggable-card"
       :style="[getCardStyle(refKey), cardStyle, scoreScaleStyle]"
@@ -74,23 +74,28 @@
       @mouseleave="handleCardLeave"
     >
       <div class="overlay-header">
-         <span class="ref-label">{{ ref.name }}</span>
+        <span class="ref-label">{{ referee.name }}</span>
       </div>
 
       <div class="score-body">
 
         <div
-          v-if="config.displayMode !== 'REALTIME'"
+          v-if="!isRealtime"
           class="font-scale-target"
           :class="{ active: fontScaleTargetKey === refKey }"
           @mousedown="handleFontTargetMouseDown($event, refKey)"
           @wheel="handleFontWheel($event, refKey)"
         >
-          <RefereeScoreDisplay :referee="ref" :mode="config.displayMode" :scale="config.fontScale" />
+          <RefereeScoreDisplay
+            :referee="referee"
+            :mode="config.displayMode"
+            :scale="config.fontScale"
+            :show-penalty="store.showLivePenalty"
+          />
         </div>
 
         <div
-          v-else-if="config.displayMode === 'REALTIME'"
+          v-else
           class="score-grid-row realtime-layout font-scale-target"
           :class="{ active: fontScaleTargetKey === refKey }"
           @mousedown="handleFontTargetMouseDown($event, refKey)"
@@ -115,8 +120,8 @@
               </span>
             </transition>
 
-            <transition name="pop">
-              <span v-if="ref.mode === 'DUAL' && getRealTimeScore(refKey, 'penalty') > 0" class="rt-penalty-container">
+            <transition v-if="store.showLivePenalty && referee.mode === 'DUAL'" name="pop">
+              <span v-if="getRealTimeScore(refKey, 'penalty') > 0" class="rt-penalty-container">
                 <span class="score-divider">/</span>
                 <span class="score-val penalty-text">-{{ getRealTimeScore(refKey, 'penalty') }}</span>
               </span>
@@ -134,6 +139,7 @@
 import { ref, reactive, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import { useCompetitionStore } from '../stores/competitionStore'
 import { useMatchStore } from '../stores/matchStore'
+import { realtimeIncrements } from '../features/scoring/scoreDisplay.mjs'
 import RefereeScoreDisplay from './RefereeScoreDisplay.vue'
 import WaveformWidget from './WaveformWidget.vue'
 
@@ -162,7 +168,6 @@ const isDockVisible = ref(false)
 const waveformCardRef = ref(null)
 let resizeObserver = null
 
-const previousScores = {}
 const realTimeData = reactive({})
 const BURST_THRESHOLD = 300
 const DISPLAY_DURATION = 1000
@@ -203,39 +208,42 @@ const cardStyle = computed(() => {
     borderLeftColor: config.opacity < 0.1 ? 'transparent' : '#3498db'
   }
 })
+const isRealtime = computed(() => config.displayMode === 'REALTIME')
 const scoreScaleStyle = computed(() => ({
   '--score-font-scale': `${config.fontScale || 1}`
 }))
 
-watch(() => store.referees, (newRefs) => {
-  Object.keys(newRefs).forEach(key => {
-    const ref = newRefs[key]
+const clearBurst = (slot) => {
+  clearTimeout(slot.timer)
+  slot.val = 0
+}
 
-    // 初始化 previousScores
-    if (!previousScores[key]) {
-      previousScores[key] = { plus: ref.plus, minus: ref.minus, penalty: ref.penalty || 0 }
-      return
+watch(
+  () => store.showLivePenalty,
+  (visible) => {
+    if (!visible) {
+      for (const { penalty } of Object.values(realTimeData)) clearBurst(penalty)
     }
+  }
+)
 
-    const prev = previousScores[key]
-    const deltaPlus = ref.plus - prev.plus
-    const deltaMinus = ref.minus - prev.minus
-    const deltaPenalty = (ref.penalty || 0) - (prev.penalty || 0)
-
-    // 更新缓存
-    previousScores[key] = { plus: ref.plus, minus: ref.minus, penalty: ref.penalty || 0 }
-
-    // 触发连击逻辑
-    if (deltaPlus > 0) processBurstScore(key, 'plus', deltaPlus)
-    if (deltaMinus > 0) processBurstScore(key, 'minus', deltaMinus)
-    if (deltaPenalty > 0) processBurstScore(key, 'penalty', deltaPenalty)
-
-    // 重置逻辑
-    if (ref.plus === 0 && ref.minus === 0) {
-      clearRealTimeScore(key)
+// updateScore replaces each referee, so a shallow snapshot keeps the previous scores.
+watch(
+  () => ({ ...store.referees }),
+  (current, previous) => {
+    for (const [key, referee] of Object.entries(current)) {
+      if (!previous[key] || previous[key] === referee) continue
+      const increments = realtimeIncrements(referee, previous[key], store.showLivePenalty)
+      if (!increments) {
+        clearRealTimeScore(key)
+        continue
+      }
+      for (const [type, delta] of Object.entries(increments)) {
+        if (delta > 0) processBurstScore(key, type, delta)
+      }
     }
-  })
-}, { deep: true })
+  }
+)
 
 const processBurstScore = (key, type, delta) => {
   if (!realTimeData[key]) {
@@ -245,11 +253,6 @@ const processBurstScore = (key, type, delta) => {
       penalty: { val: 0, lastTime: 0, timer: null }
     }
   }
-  // 补全可能缺失的 penalty 对象
-  if (!realTimeData[key].penalty) {
-    realTimeData[key].penalty = { val: 0, lastTime: 0, timer: null }
-  }
-
   const slot = realTimeData[key][type]
   const now = Date.now()
   const timeDiff = now - slot.lastTime
@@ -268,18 +271,10 @@ const processBurstScore = (key, type, delta) => {
 }
 
 const clearRealTimeScore = (key) => {
-  if (realTimeData[key]) {
-    realTimeData[key].plus.val = 0
-    realTimeData[key].minus.val = 0
-    if (realTimeData[key].penalty) {
-       realTimeData[key].penalty.val = 0
-    }
-  }
+  for (const slot of Object.values(realTimeData[key] ?? {})) clearBurst(slot)
 }
 
-const getRealTimeScore = (key, type) => {
-  return (realTimeData[key] && realTimeData[key][type]) ? realTimeData[key][type].val : 0
-}
+const getRealTimeScore = (key, type) => realTimeData[key]?.[type]?.val ?? 0
 
 const onDockEnter = () => { isDockVisible.value = true; setIgnoreMouse(false) }
 const onDockLeave = () => {
@@ -305,19 +300,7 @@ let removeContextUpdateListener = () => {}
 let removeStatusUpdateListener = () => {}
 if (window.ftOverlay) {
   removeInitialDataListener = window.ftOverlay.onInitialData((data) => {
-    if (data.referees) {
-      store.referees = data.referees
-      initCardPositions()
-      Object.keys(data.referees).forEach(k => {
-        if (data.referees[k]) {
-           previousScores[k] = {
-             plus: data.referees[k].plus,
-             minus: data.referees[k].minus,
-             penalty: data.referees[k].penalty || 0
-           }
-        }
-      })
-    }
+    if (data.referees) store.referees = data.referees
     if (data.context) {
       store.currentContext = data.context
     }
@@ -340,7 +323,10 @@ if (window.ftOverlay) {
   })
 }
 
-watch(() => store.referees, () => { initCardPositions() }, { deep: true })
+watch(
+  () => Object.keys(store.referees),
+  () => initCardPositions()
+)
 watch(showWaveform, (val) => {
   if (val) nextTick(() => setupResizeObserver())
   else if (resizeObserver) resizeObserver.disconnect()
@@ -476,6 +462,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  for (const key of Object.keys(realTimeData)) clearRealTimeScore(key)
   window.removeEventListener('mousemove', onDrag)
   window.removeEventListener('mouseup', stopDrag)
   if (resizeObserver) resizeObserver.disconnect()

@@ -3,11 +3,16 @@ import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { createServer } from 'vite'
 
-test('automatically retries an empty initial device scan', async () => {
-  const vite = await createServer({
+function createStoreServer() {
+  return createServer({
     configFile: false,
+    optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false }
   })
+}
+
+test('automatically retries an empty initial device scan', async () => {
+  const vite = await createStoreServer()
   try {
     const { useDeviceStore } = await vite.ssrLoadModule('/src/renderer/src/stores/deviceStore.js')
     setActivePinia(createPinia())
@@ -50,11 +55,48 @@ test('automatically retries an empty initial device scan', async () => {
   }
 })
 
+test('uses the current stage and group for live visibility without filtering score updates', async () => {
+  const vite = await createStoreServer()
+  try {
+    const { useCompetitionStore } = await vite.ssrLoadModule(
+      '/src/renderer/src/stores/competitionStore.js'
+    )
+    const { useMatchStore } = await vite.ssrLoadModule('/src/renderer/src/stores/matchStore.js')
+    setActivePinia(createPinia())
+    const competition = useCompetitionStore()
+    const match = useMatchStore()
+    competition.stages = [
+      {
+        id: 'first',
+        groups: [
+          { name: 'A', penaltyEnabled: false },
+          { name: 'B', penaltyEnabled: true }
+        ]
+      },
+      { id: 'second', groups: [{ name: 'A', penaltyEnabled: true }] }
+    ]
+    competition.activeStageId = 'first'
+    match.currentContext.groupName = 'A'
+    match.updateScore({
+      index: 1,
+      mode: 'DUAL',
+      score: { plus: 15, minus: 3, total: 12, penalty: 5 }
+    })
+    assert.equal(match.showLivePenalty, false)
+    assert.equal(match.referees[1].penalty, 5)
+    assert.equal(match.referees[1].total, 12)
+    match.currentContext.groupName = 'B'
+    assert.equal(match.showLivePenalty, true)
+    match.currentContext.groupName = 'A'
+    competition.activeStageId = 'second'
+    assert.equal(match.showLivePenalty, true)
+  } finally {
+    await vite.close()
+  }
+})
+
 test('starts a match with the context selected on the device binding page', async () => {
-  const vite = await createServer({
-    configFile: false,
-    server: { middlewareMode: true, hmr: false }
-  })
+  const vite = await createStoreServer()
   try {
     const { useCompetitionStore } = await vite.ssrLoadModule(
       '/src/renderer/src/stores/competitionStore.js'

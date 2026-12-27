@@ -30,6 +30,9 @@
           <button v-if="viewMode === 'SCALED'" class="btn-advanced" @click="showAdvancedModal = true">
             ⚙️ {{ $t('rpt_btn_adv') || 'Advanced' }}
           </button>
+          <span v-if="viewMode === 'SCALED'" class="ratio-label">
+            {{ $t('rpt_lbl_ratio') }} {{ scaleRatio }}%
+          </span>
         </div>
 
         <div class="bar-right">
@@ -75,11 +78,11 @@
             <tr v-for="(row, idx) in sortedScaledRows" :key="row.player">
               <td>{{ idx + 1 }}</td>
               <td class="fixed-col">{{ row.player }}</td>
-              <td v-for="i in currentGroup.refCount" :key="i">
-                {{ row.scaledScores[i].toFixed(2) }}
+              <td v-for="(score, index) in row.scaledScores" :key="index">
+                {{ score.toFixed(2) }}
               </td>
               <td v-if="enablePenalty" class="penalty-col">
-                 <span v-if="row.penaltyVal > 0">-{{ row.penaltyVal }}</span>
+                <span v-if="row.penalty > 0">-{{ row.penalty }}</span>
                  <span v-else class="dim">-</span>
               </td>
               <td class="highlight">{{ row.finalScore.toFixed(2) }}</td>
@@ -100,21 +103,21 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="player in currentGroup.players" :key="player">
-              <td class="fixed-col">{{ player }}</td>
-              <td v-for="i in currentGroup.refCount" :key="i">
+            <tr v-for="row in rawRows" :key="row.player">
+              <td class="fixed-col">{{ row.player }}</td>
+              <td v-for="(score, index) in row.scores" :key="index">
                 <div class="score-cell">
-                  <div class="main-score">{{ getRawDetail(player, i).total }}</div>
+                  <div class="main-score">{{ score?.total ?? '-' }}</div>
                   <div class="sub-score">
-                    <span class="plus">+{{ getRawDetail(player, i).plus }}</span> /
-                    <span class="minus">{{ getRawDetail(player, i).minus }}</span>
-                    <span v-if="getRawDetail(player, i).penalty > 0" class="raw-penalty-tag">
-                      (-{{ getRawDetail(player, i).penalty }})
+                    <span class="plus">+{{ score?.plus ?? '-' }}</span> /
+                    <span class="minus">{{ score?.minus ?? '-' }}</span>
+                    <span v-if="score?.penalty > 0" class="raw-penalty-tag">
+                      (-{{ score.penalty }})
                     </span>
                   </div>
                 </div>
               </td>
-              <td class="highlight">{{ getRawAverage(player).toFixed(2) }}</td>
+              <td class="highlight">{{ row.average.toFixed(2) }}</td>
             </tr>
           </tbody>
         </table>
@@ -193,9 +196,19 @@
       @close="closeAdvancedModal"
     >
       <div class="modal-content advanced-modal">
-        <h3>{{ $t('rpt_title_adv') }}</h3> <div class="adv-row">
-          <label>{{ $t('rpt_lbl_ratio') }} (%)</label>
-          <input type="number" v-model.number="scaleRatio" min="1" max="100">
+        <h3>{{ $t('rpt_title_adv') }}</h3>
+        <div class="adv-row">
+          <label for="report-ratio">{{ $t('rpt_lbl_ratio') }} (%)</label>
+          <input
+            id="report-ratio"
+            v-model.number="ratioInput"
+            type="number"
+            min="1"
+            max="100"
+            step="any"
+            required
+          />
+          <small v-if="!isScaleRatio(ratioInput)" role="alert">{{ $t('rpt_ratio_invalid') }}</small>
         </div>
 
         <div class="adv-row toggle-row">
@@ -219,7 +232,13 @@
         </div>
 
         <div class="modal-actions">
-          <button class="btn-confirm" @click="closeAdvancedModal">{{ $t('btn_confirm') }}</button>
+          <button
+            class="btn-confirm"
+            :disabled="!isScaleRatio(ratioInput)"
+            @click="closeAdvancedModal"
+          >
+            {{ $t('btn_confirm') }}
+          </button>
         </div>
       </div>
     </DialogShell>
@@ -233,6 +252,8 @@ import { useReplayStore } from '../stores/replayStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useI18n } from 'vue-i18n'
 import { Info } from 'lucide-vue-next'
+import { DEFAULT_GROUP_SETTINGS, isScaleRatio } from '../../../shared/group-settings.mts'
+import { rawReportRows, scaledReportRows } from '../../../shared/report-scores.mts'
 import DialogShell from './DialogShell.vue'
 
 const props = defineProps({ projectDir: { type: String, required: true } })
@@ -254,7 +275,16 @@ const hasGroupScores = computed(() =>
   Boolean(Object.keys(scoresData.value[currentGroupName.value] ?? {}).length)
 )
 const viewMode = ref('SCALED')
-const scaleRatio = ref(60)
+const groupRatio = computed(
+  () => currentGroup.value?.scaleRatio ?? DEFAULT_GROUP_SETTINGS.scaleRatio
+)
+const ratioInput = ref(groupRatio.value)
+const scaleRatio = computed(() =>
+  isScaleRatio(ratioInput.value) ? ratioInput.value : groupRatio.value
+)
+watch(currentGroup, () => {
+  ratioInput.value = groupRatio.value
+})
 
 // 高级设置状态
 const showAdvancedModal = ref(false)
@@ -336,6 +366,7 @@ const togglePenaltyHint = () => {
 }
 
 const closeAdvancedModal = () => {
+  ratioInput.value = scaleRatio.value
   showAdvancedModal.value = false
   showPenaltyHint.value = false
 }
@@ -351,140 +382,14 @@ const getRefName = (index) => {
   return `${t('rpt_col_ref')} ${index}`
 }
 
-// --- Helper Functions ---
-const getRawScoreObj = (player, refIdx) => {
-  if (!currentGroup.value) return null
-  const gName = currentGroup.value.name
-  return scoresData.value[gName]?.[player]?.[refIdx]
-}
-
-const getRawDetail = (player, refIdx) => {
-  const obj = getRawScoreObj(player, refIdx)
-  if (!obj) return { total: '-', plus: '-', minus: '-', penalty: 0 }
-  // 读取 penalty，兼容不同大小写
-  const p = Number(obj.penalty) || Number(obj.MajorPenalty) || Number(obj.majorPenalty) || 0
-  return { total: obj.total, plus: obj.plus, minus: obj.minus, penalty: p }
-}
-
-const getRawAverage = (player) => {
-  if (!currentGroup.value) return 0
-  let sum = 0
-  for (let i = 1; i <= currentGroup.value.refCount; i++) {
-    const obj = getRawScoreObj(player, i)
-    if (obj) sum += obj.total
-  }
-  return sum / currentGroup.value.refCount
-}
-
-// --- 核心：重点扣分标准计算逻辑 ---
-const getStandardPenalty = (player) => {
-  if (!currentGroup.value) return 0
-
-  const gName = currentGroup.value.name
-  const refCount = Number(currentGroup.value.refCount) || 0
-  const referees = currentGroup.value.referees || []
-
-  const penalties = []
-
-  // 1. 收集所有双机裁判的扣分
-  for (let i = 1; i <= refCount; i++) {
-    const refConfig = referees.find(r => r.index === i)
-    // 仅统计双机模式裁判
-    if (refConfig && refConfig.mode === 'DUAL') {
-      const scoreObj = scoresData.value[gName]?.[player]?.[i]
-      if (scoreObj) {
-        const p = Number(scoreObj.penalty) || Number(scoreObj.MajorPenalty) || Number(scoreObj.majorPenalty) || 0
-        penalties.push(p)
-      } else {
-        penalties.push(0)
-      }
-    }
-  }
-
-  if (penalties.length === 0) return 0
-
-  // 2. 众数原则 (Majority Rule)
-  const counts = {}
-  penalties.forEach(p => {
-    counts[p] = (counts[p] || 0) + 1
-  })
-
-  let maxFreq = 0
-  Object.values(counts).forEach(c => {
-    if (c > maxFreq) maxFreq = c
-  })
-
-  // 3. 筛选众数
-  const candidates = Object.keys(counts)
-    .filter(k => counts[k] === maxFreq)
-    .map(Number)
-
-  // 4. 若有多个众数，取大值 (Max Value Rule)
-  if (candidates.length > 0) {
-    return Math.max(...candidates)
-  }
-
-  return 0
-}
-
-// --- 计算与排序 ---
-const sortedScaledRows = computed(() => {
-  if (!currentGroup.value) return []
-  const players = currentGroup.value.players || []
-  const refCount = Number(currentGroup.value.refCount) || 0
-  const gName = currentGroup.value.name
-  const maxScores = {}
-
-  // 计算裁判最高分
-  for (let i = 1; i <= refCount; i++) {
-    let max = 0
-    players.forEach(p => {
-      const scoreObj = scoresData.value[gName]?.[p]?.[i]
-      const s = scoreObj ? scoreObj.total : 0
-      if (s > max) max = s
-    })
-    maxScores[i] = max
-  }
-
-  const rows = players.map(p => {
-    const scaledScores = {}
-    let sumScaled = 0
-    let validRefs = 0
-
-    for (let i = 1; i <= refCount; i++) {
-      const scoreObj = scoresData.value[gName]?.[p]?.[i]
-      const raw = scoreObj ? scoreObj.total : 0
-      const max = maxScores[i] || 0
-
-      let scaled = 0
-      if (max > 0) {
-        scaled = (raw / max) * scaleRatio.value
-      }
-
-      scaledScores[i] = scaled
-      sumScaled += scaled
-      validRefs++
-    }
-
-    let avgScore = validRefs > 0 ? (sumScaled / validRefs) : 0
-    let penaltyVal = 0
-
-    // 应用扣分逻辑
-    if (enablePenalty.value) {
-      penaltyVal = getStandardPenalty(p)
-      avgScore = avgScore - penaltyVal
-    }
-
-    return {
-      player: p,
-      scaledScores,
-      finalScore: avgScore,
-      penaltyVal
-    }
-  })
-
-  return rows.sort((a, b) => b.finalScore - a.finalScore)
-})
+const rawRows = computed(() =>
+  currentGroup.value ? rawReportRows(currentGroup.value, scoresData.value) : []
+)
+const sortedScaledRows = computed(() =>
+  currentGroup.value
+    ? scaledReportRows(currentGroup.value, scoresData.value, scaleRatio.value, enablePenalty.value)
+    : []
+)
 
 // --- 导出逻辑 (Modal) ---
 const openExportModal = () => {
@@ -624,6 +529,8 @@ const exportCSV = async () => {
 /* 顶部工具栏样式优化 */
 .top-bar {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 20px;
@@ -631,6 +538,7 @@ const exportCSV = async () => {
   padding: 12px 20px;
   border-radius: 6px;
   border: 1px solid var(--workbench-border-subtle);
+  flex-shrink: 0;
   min-height: 50px;
 
   button:disabled {
@@ -641,6 +549,11 @@ const exportCSV = async () => {
   .bar-left {
     display: flex;
     align-items: center;
+    gap: 12px;
+    .ratio-label {
+      color: var(--workbench-text-secondary);
+      white-space: nowrap;
+    }
 
     .btn-advanced {
       background: var(--workbench-surface-raised);

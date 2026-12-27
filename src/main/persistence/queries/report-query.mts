@@ -1,16 +1,9 @@
-import type { CompetitionConfig } from '../../../shared/contracts/competition.mts'
+import type { ReportResult } from '../../../shared/ipc-contract'
 import type { CompetitionRepository } from '../repositories/competition-repository.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
 import { filterResultRoster } from '../sqlite/stage-graph.mts'
 
-export interface CompetitionReport {
-  status: 'ok'
-  config: CompetitionConfig
-  scores: Record<
-    string,
-    Record<string, Record<number, { total: number; plus: number; minus: number; penalty: number }>>
-  >
-}
+export type { ReportResult as CompetitionReport }
 
 export class ReportQuery {
   private readonly connection: SqliteConnection
@@ -24,7 +17,7 @@ export class ReportQuery {
     this.competitions = competitions
   }
 
-  get(sourceKey: string, stageId?: string): CompetitionReport | null {
+  get(sourceKey: string, stageId?: string): ReportResult | null {
     const database = this.connection.requireDatabase()
     const stage = this.competitions.getStageConfig(sourceKey, stageId)
     if (!stage) return null
@@ -49,7 +42,7 @@ export class ReportQuery {
     `
       )
       .all(stage.stageId) as Array<Record<string, string | number>>
-    const scores: CompetitionReport['scores'] = {}
+    const scores: ReportResult['scores'] = {}
     for (const row of rows) {
       const groupName = String(row.group_name)
       const contestantName = String(row.contestant_name)

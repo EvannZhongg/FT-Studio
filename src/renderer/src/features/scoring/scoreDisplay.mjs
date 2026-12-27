@@ -1,5 +1,15 @@
 const DISPLAY_MODES = new Set(['TOTAL', 'SPLIT', 'COMBINED'])
 
+export function realtimeIncrements(current, previous, showPenalty) {
+  const penalty = showPenalty && current.mode === 'DUAL' ? (current.penalty ?? 0) : 0
+  if (!current.plus && !current.minus && !penalty) return null
+  return {
+    plus: current.plus - previous.plus,
+    minus: current.minus - previous.minus,
+    penalty: penalty - (previous.penalty ?? 0)
+  }
+}
+
 export function createScoreDisplayModel(referee, mode = 'COMBINED', scale = 1) {
   const source = referee && typeof referee === 'object' ? referee : {}
   const normalizedMode = DISPLAY_MODES.has(mode) ? mode : 'COMBINED'

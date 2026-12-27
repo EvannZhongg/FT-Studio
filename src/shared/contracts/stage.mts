@@ -1,4 +1,5 @@
 import type { CompetitionGroupConfig, CompetitionRefereeConfig } from './competition.mts'
+import type { GroupSettings } from '../group-settings.mts'
 
 export type CompetitionStatus = 'draft' | 'active' | 'completed' | 'archived'
 export type StageStatus = 'draft' | 'active' | 'completed'
@@ -33,6 +34,7 @@ export interface CompetitionProgress {
 }
 
 export interface CompetitionStageConfig {
+  groupDefaults: GroupSettings
   id: string
   competitionId: string
   name: string
@@ -43,6 +45,7 @@ export interface CompetitionStageConfig {
 }
 
 export interface StageConfigInput {
+  groupDefaults?: GroupSettings
   name: string
   attempts: number
   groups: CompetitionGroupConfig[]
