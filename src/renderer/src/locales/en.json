@@ -142,7 +142,7 @@
   "wiz_lbl_grp_name": "Group Name",
   "wiz_lbl_grp_ref": "Referee Count",
   "wiz_scale_ratio": "Score ratio (%)",
-  "wiz_live_penalty": "Show major penalties on the scoreboard and overlay",
+  "wiz_live_penalty": "Show major penalties and apply them to live rankings",
   "wiz_group_settings": "Group settings",
   "wiz_sync_settings": "Sync changes to groups in this stage that inherit the setting",
   "wiz_inherited": "Inherited",

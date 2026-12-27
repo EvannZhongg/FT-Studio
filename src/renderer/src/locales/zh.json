@@ -142,7 +142,7 @@
   "wiz_lbl_grp_name": "组别名称",
   "wiz_lbl_grp_ref": "该组裁判数",
   "wiz_scale_ratio": "比例分 (%)",
-  "wiz_live_penalty": "现场和悬浮窗显示重点扣分",
+  "wiz_live_penalty": "现场显示重点扣分并计入排行榜",
   "wiz_group_settings": "组别设置",
   "wiz_sync_settings": "将改动同步到本阶段仍在继承该项的组别",
   "wiz_inherited": "继承中",

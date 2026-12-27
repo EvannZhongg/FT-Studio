@@ -49,7 +49,7 @@ Select New Match from Dashboard or Competitions, enter a project name and choose
 
 ![Basic settings](images/03-setup.png)
 
-**Group scoring settings** The score ratio defaults to 60 and accepts values from 1 to 100. It applies only to scaled reports. Dual-device major penalties are visible by default. Turning off their display hides them on live cards, the video overlay and the floating window. Recording, reports and replays are unaffected.
+**Group scoring settings** The score ratio defaults to 60 and accepts values from 1 to 100. It applies to the live leaderboard and scaled reports. Major penalties are on by default. Turning them off hides them on live cards and overlays and excludes them from live rankings. The secondary device’s positive count still counts as an ordinary deduction. Records and replays retain all counts. Reports have an independent penalty setting.
 
 Referee count, score ratio and live penalty visibility are inherited independently. Sync is on by default. Editing a setting updates the stage default for new groups and groups marked “Inherited” for that setting. A group's referee count is locked once it has recorded scores or an active or completed attempt.
 
@@ -122,6 +122,10 @@ In Tournament Mode, you can skip an attempt that has no score records. Normal ad
 Hover over the overlay dock to reveal advance, reset, waveform, settings and close. Advance and reset use the same behavior and confirmation preferences as the scoring page.
 
 Drag cards to move them and use corner handles to resize them. Click a score glyph and scroll to change font size. Settings offer Split, Total, Combined and Realtime display, opacity and background color. Realtime shows short bursts of increments rather than the final cumulative score.
+
+Open Settings on the top dock and turn on Live leaderboard. Choose 1–20 players, with 10 as the default. The blue row marks the current player. With 10 slots, a player in 12th appears below the top nine. Once they enter the top ten, the leaderboard shows all ten in order. Drag the leaderboard to reposition it.
+
+Rankings include players who have started the same stage, group and attempt, excluding skipped and invalidated entries. Earlier starters win ties. Each referee’s scores are scaled against their own highest positive total, then averaged across all referees. Changes to those maxima also affect previous players. When different players lead different referees, even the leader can score below the full ratio with penalties off.
 
 ![Overlay and display settings](images/14-overlay.png)
 

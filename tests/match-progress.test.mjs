@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 
 import { LocalDatabase } from '../src/main/persistence/local-database.mts'
+import { rankContestants } from '../src/renderer/src/features/scoring/liveRanking.mjs'
 import { MatchSessionService } from '../src/main/match/match-session.mts'
 import {
   getRunContext,
@@ -182,6 +183,115 @@ function run(database, sql, ...params) {
 
 test.afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function createScoringSession(database, updates, at) {
+  return new MatchSessionService({
+    requestWorker: async (method, params = {}) => ({
+      connections:
+        method === 'device.connectMany'
+          ? params.connections.map((connection) => ({ ...connection, status: 'connected' }))
+          : []
+    }),
+    persistEvent: (event) => database.appendMatchScoreEvent(event),
+    activateContext: (...args) => database.activateMatchSession(...args),
+    finishContext: (...args) => database.finishMatchSession(...args),
+    transitionContext: (...args) => database.transitionMatchSession(...args),
+    readScores: (attempt) => database.readMatchScores(attempt),
+    resetScores: (...args) => database.resetMatchScores(...args),
+    emitRefereeUpdate: (update) => updates.push(update),
+    now: () => new Date(at)
+  })
+}
+
+test('two dual judges retain ordinary deductions while disabled major penalties never affect ranks', async () => {
+  const { database, context, stageId } = createFixture()
+  const updates = []
+  const session = createScoringSession(database, updates, '2026-07-19T03:00:00.000Z')
+  const referees = [1, 2].map((index) => ({
+    index,
+    name: 'Judge ' + index,
+    mode: 'DUAL',
+    primaryDeviceId: 'primary-' + index,
+    secondaryDeviceId: 'secondary-' + index
+  }))
+  const count = (judge, role, totalPlus, totalMinus) =>
+    session.handleWorkerEvent({
+      event: 'device.counter',
+      eventId: randomUUID(),
+      payload: {
+        connectionId: 'match-ref-' + judge + '-' + role,
+        eventType: 1,
+        totalPlus,
+        totalMinus,
+        deviceTimestampMs: 100
+      }
+    })
+  const scores = (snapshot) => {
+    const live = Object.fromEntries(
+      updates.map(({ index, mode, score }) => [index, { mode, ...score }])
+    )
+    return rankContestants(snapshot, live).map(({ player, score }) => [player, score])
+  }
+  try {
+    database.updateStage(stageId, {
+      name: 'Main',
+      attempts: 1,
+      groups: [{ ...group, refCount: 2, referees, scaleRatio: 60, penaltyEnabled: false }]
+    })
+    await session.start({ ...context('Alice'), referees })
+    await session.enter()
+    const first = database.getLiveRanking(context('Alice'))
+    count(1, 'primary', 12, 1)
+    count(2, 'primary', 24, 2)
+    count(1, 'secondary', 2, 3)
+    count(2, 'secondary', 4, 4)
+    assert.deepEqual(scores(first), [['Alice', 60]])
+    await session.transitionContext({
+      group_name: group.name,
+      contestant_name: 'Bob',
+      binding_version_id: null,
+      progress_mode: 'reset',
+      disposition: 'complete',
+      expected_media_key: null
+    })
+    const second = database.getLiveRanking(context('Bob'))
+    assert.deepEqual(second.rows[0].scores, [
+      { total: 10, penalty: 4 },
+      { total: 20, penalty: 6 }
+    ])
+    assert.deepEqual(scores(second), [
+      ['Alice', 60],
+      ['Bob', 0]
+    ])
+    count(1, 'primary', 22, 0)
+    count(1, 'secondary', 2, 0)
+    count(2, 'primary', 18, 0)
+    count(2, 'secondary', 3, 0)
+    assert.deepEqual(scores(second), [
+      ['Bob', 52.5],
+      ['Alice', 45]
+    ])
+    count(2, 'primary', 18, 8)
+    count(2, 'secondary', 3, 6)
+    assert.equal(updates.at(-1).score.penalty, 14)
+    assert.deepEqual(scores(second), [
+      ['Bob', 52.5],
+      ['Alice', 45]
+    ])
+    count(2, 'primary', 28, 8)
+    assert.deepEqual(scores(second), [
+      ['Bob', 60],
+      ['Alice', 39]
+    ])
+    count(2, 'secondary', 23, 6)
+    assert.deepEqual(scores(second), [
+      ['Alice', 45],
+      ['Bob', 37.5]
+    ])
+  } finally {
+    database.close()
+  }
 })
 
 test('live ranking reads only started attempts, including zeroes, in first entry order', () => {
@@ -511,18 +621,7 @@ test('prepares without committing, resumes the saved contestant and accumulates 
   const { database, competition, stageId, context } = createFixture()
   const at = '2026-07-19T03:00:00.000Z'
   const updates = []
-  const createSession = () => new MatchSessionService({
-    requestWorker: async (method, params = {}) => ({ connections: method === 'device.connectMany'
-      ? params.connections.map((connection) => ({ ...connection, status: 'connected' })) : [] }),
-    persistEvent: (event) => database.appendMatchScoreEvent(event),
-    activateContext: (...args) => database.activateMatchSession(...args),
-    finishContext: (...args) => database.finishMatchSession(...args),
-    transitionContext: (...args) => database.transitionMatchSession(...args),
-    readScores: (attempt) => database.readMatchScores(attempt),
-    resetScores: (...args) => database.resetMatchScores(...args),
-    emitRefereeUpdate: (update) => updates.push(update),
-    now: () => new Date(at)
-  })
+  const createSession = () => createScoringSession(database, updates, at)
   const sendCount = (session, eventId, totalPlus) => session.handleWorkerEvent({
     event: 'device.counter', eventId,
     payload: { connectionId: 'match-ref-1-primary', eventType: 1, totalPlus, totalMinus: 0, deviceTimestampMs: 100 }

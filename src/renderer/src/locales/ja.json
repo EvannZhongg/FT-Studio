@@ -142,7 +142,7 @@
   "wiz_lbl_grp_name": "グループ名",
   "wiz_lbl_grp_ref": "審判人数",
   "wiz_scale_ratio": "換算比率 (%)",
-  "wiz_live_penalty": "採点画面とオーバーレイに重大減点を表示",
+  "wiz_live_penalty": "重大減点を表示し、リアルタイム順位に反映",
   "wiz_group_settings": "グループ設定",
   "wiz_sync_settings": "同じステージでその項目を継承中のグループにも変更を適用",
   "wiz_inherited": "継承中",
