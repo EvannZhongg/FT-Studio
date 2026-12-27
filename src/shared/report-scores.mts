@@ -20,7 +20,7 @@ export function rawReportRows(group: CompetitionGroupConfig, scores: ReportResul
 }
 
 // A missing dual referee score counts as zero. Ties use the larger penalty.
-function standardPenalty(penalties: number[]): number {
+export function standardPenalty(penalties: number[]): number {
   const counts = new Map<number, number>()
   let bestCount = 0
   let result = 0
@@ -33,6 +33,14 @@ function standardPenalty(penalties: number[]): number {
     }
   }
   return result
+}
+
+export function scaleJudgeScore(total: number, maximum: number, ratio: number): number {
+  return maximum > 0 ? (total / maximum) * ratio : 0
+}
+
+export function finalScaledScore(scaledScores: number[], penalty: number): number {
+  return scaledScores.reduce((sum, score) => sum + score, 0) / scaledScores.length - penalty
 }
 
 export function scaledReportRows(
@@ -63,13 +71,12 @@ export function scaleScoreRows(
   return rows
     .map(({ player, scores }) => {
       const scaledScores = scores.map((score, index) =>
-        maxima[index] > 0 ? ((score?.total ?? 0) / maxima[index]) * scaleRatio : 0
+        scaleJudgeScore(score?.total ?? 0, maxima[index], scaleRatio)
       )
       const penalty = includePenalty
         ? standardPenalty(dual.map(({ index }) => scores[index - 1]?.penalty ?? 0))
         : 0
-      const average = scaledScores.reduce((sum, score) => sum + score, 0) / group.refCount
-      return { player, scaledScores, penalty, finalScore: average - penalty }
+      return { player, scaledScores, penalty, finalScore: finalScaledScore(scaledScores, penalty) }
     })
     .sort((a, b) => b.finalScore - a.finalScore)
 }

@@ -49,18 +49,26 @@
           <input id="overlay-ranking" v-model="config.showRanking" type="checkbox" />
         </div>
 
-        <div v-if="config.showRanking" class="setting-row">
-          <label for="ranking-size">{{ $t('ov_ranking_size') }}</label>
-          <input
-            id="ranking-size"
-            type="number"
-            min="1"
-            :max="MAX_RANKING_SIZE"
-            :value="config.rankingSize"
-            @change="setRankingSize"
-            @keydown.enter="$event.target.blur()"
-          />
-        </div>
+        <template v-if="config.showRanking">
+          <div class="setting-row">
+            <label for="ranking-size">{{ $t('ov_ranking_size') }}</label>
+            <input
+              id="ranking-size"
+              type="number"
+              min="1"
+              :max="MAX_RANKING_SIZE"
+              :value="config.rankingSize"
+              @change="setRankingSize"
+              @keydown.enter="$event.target.blur()"
+            />
+          </div>
+          <div class="setting-row">
+            <label for="ranking-interval">{{ $t('ov_ranking_interval') }}</label>
+            <select id="ranking-interval" v-model.number="config.rankingInterval">
+              <option v-for="ms in RANKING_INTERVALS" :key="ms" :value="ms">{{ ms }} ms</option>
+            </select>
+          </div>
+        </template>
 
         <div class="setting-actions">
           <button class="btn-reset-style" @click="resetStyle">{{ $t('ov_btn_reset_def') }}</button>
@@ -73,6 +81,7 @@
       v-if="config.showRanking"
       class="score-card ranking-card"
       :size="config.rankingSize"
+      :interval="config.rankingInterval"
       :style="[rankingStyle, cardStyle]"
       @mousedown="startDrag($event, 'ranking')"
       @mouseenter="setIgnoreMouse(false)"
@@ -169,7 +178,12 @@ import { useCompetitionStore } from '../stores/competitionStore'
 import { useMatchStore } from '../stores/matchStore'
 import { realtimeIncrements } from '../features/scoring/scoreDisplay.mjs'
 import RefereeScoreDisplay from './RefereeScoreDisplay.vue'
-import { MAX_RANKING_SIZE, rankingSize } from '../features/scoring/liveRanking.mjs'
+import {
+  DEFAULT_RANKING_INTERVAL,
+  MAX_RANKING_SIZE,
+  RANKING_INTERVALS,
+  rankingSize
+} from '../features/scoring/liveRanking.mjs'
 import LiveRanking from './LiveRanking.vue'
 import WaveformWidget from './WaveformWidget.vue'
 
@@ -211,7 +225,8 @@ const defaultConfig = {
   displayMode: 'SPLIT',
   fontScale: 1,
   showRanking: false,
-  rankingSize: 10
+  rankingSize: 10,
+  rankingInterval: DEFAULT_RANKING_INTERVAL
 }
 const config = reactive({ ...defaultConfig })
 
@@ -222,6 +237,9 @@ const loadConfig = () => {
       const parsed = JSON.parse(saved)
       Object.assign(config, parsed)
       config.rankingSize = rankingSize(config.rankingSize)
+      if (!RANKING_INTERVALS.includes(config.rankingInterval)) {
+        config.rankingInterval = DEFAULT_RANKING_INTERVAL
+      }
     } catch {
       // Ignore invalid persisted overlay config.
     }
@@ -247,7 +265,7 @@ const rankingStyle = computed(() => {
   const gutter = (viewport.width - WAVEFORM_WIDTH) / 2
   const width = Math.min(viewport.width, clamp(gutter - 32, 250, 300))
   const size = config.rankingSize
-  const headerAndGap = 48
+  const headerAndGap = 34 + 8
   const rowHeight = clamp(Math.floor((viewport.height - headerAndGap) / size), 1, 32)
   const height = headerAndGap + size * rowHeight
   const spaceAboveWaveform = viewport.height - WAVEFORM_HEIGHT - WAVEFORM_BOTTOM - 12

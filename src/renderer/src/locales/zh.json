@@ -256,6 +256,7 @@
   "ov_lbl_opacity": "不透明度:",
   "ov_ranking": "实时排行榜",
   "ov_ranking_size": "显示人数",
+  "ov_ranking_interval": "榜单刷新间隔",
   "ov_ranking_error": "排行榜加载失败，请重新开启。",
   "ov_lbl_color": "背景色:",
   "ov_btn_reset_def": "恢复默认",

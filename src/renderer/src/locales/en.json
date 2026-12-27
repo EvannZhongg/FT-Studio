@@ -256,6 +256,7 @@
   "ov_lbl_opacity": "Opacity:",
   "ov_ranking": "Live leaderboard",
   "ov_ranking_size": "Players shown",
+  "ov_ranking_interval": "Refresh interval",
   "ov_ranking_error": "Could not load rankings. Turn the leaderboard off and on to retry.",
   "ov_lbl_color": "Bg Color:",
   "ov_btn_reset_def": "Reset Default",

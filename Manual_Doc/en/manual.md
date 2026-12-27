@@ -123,7 +123,9 @@ Hover over the overlay dock to reveal advance, reset, waveform, settings and clo
 
 Drag cards to move them and use corner handles to resize them. Click a score glyph and scroll to change font size. Settings offer Split, Total, Combined and Realtime display, opacity and background color. Realtime shows short bursts of increments rather than the final cumulative score.
 
-Open Settings on the top dock and turn on Live leaderboard. Choose 1–20 players, with 10 as the default. The blue row marks the current player. With 10 slots, a player in 12th appears below the top nine. Once they enter the top ten, the leaderboard shows all ten in order. Drag the leaderboard to reposition it.
+Open Settings on the top dock and turn on Live leaderboard. Choose 1–20 players, with 10 as the default. Drag the leaderboard to reposition it. With 10 slots, a current player ranked 10th or lower appears separately below the top nine. When they reach ninth or higher, their blue row moves into the top ten. It returns to the bottom if they drop below ninth. Arrows briefly show how many places they gained or lost in the latest update.
+
+Referee counts update immediately. Scaled scores and ranks refresh together every 250 ms by default. Choose 100, 250, 500 or 1000 ms in Settings.
 
 Rankings include players who have started the same stage, group and attempt, excluding skipped and invalidated entries. Earlier starters win ties. Each referee’s scores are scaled against their own highest positive total, then averaged across all referees. Changes to those maxima also affect previous players. When different players lead different referees, even the leader can score below the full ratio with penalties off.
 

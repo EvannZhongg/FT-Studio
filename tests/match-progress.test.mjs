@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 
 import { LocalDatabase } from '../src/main/persistence/local-database.mts'
-import { rankContestants } from '../src/renderer/src/features/scoring/liveRanking.mjs'
+import { createLiveRanking } from '../src/renderer/src/features/scoring/liveRanking.mjs'
 import { MatchSessionService } from '../src/main/match/match-session.mts'
 import {
   getRunContext,
@@ -227,11 +227,11 @@ test('two dual judges retain ordinary deductions while disabled major penalties 
         deviceTimestampMs: 100
       }
     })
-  const scores = (snapshot) => {
+  const scores = (update) => {
     const live = Object.fromEntries(
       updates.map(({ index, mode, score }) => [index, { mode, ...score }])
     )
-    return rankContestants(snapshot, live).map(({ player, score }) => [player, score])
+    return update(live).map(({ player, score }) => [player, score])
   }
   try {
     database.updateStage(stageId, {
@@ -241,7 +241,7 @@ test('two dual judges retain ordinary deductions while disabled major penalties 
     })
     await session.start({ ...context('Alice'), referees })
     await session.enter()
-    const first = database.getLiveRanking(context('Alice'))
+    const first = createLiveRanking(database.getLiveRanking(context('Alice')))
     count(1, 'primary', 12, 1)
     count(2, 'primary', 24, 2)
     count(1, 'secondary', 2, 3)
@@ -255,8 +255,9 @@ test('two dual judges retain ordinary deductions while disabled major penalties 
       disposition: 'complete',
       expected_media_key: null
     })
-    const second = database.getLiveRanking(context('Bob'))
-    assert.deepEqual(second.rows[0].scores, [
+    const snapshot = database.getLiveRanking(context('Bob'))
+    const second = createLiveRanking(snapshot)
+    assert.deepEqual(snapshot.rows[0].scores, [
       { total: 10, penalty: 4 },
       { total: 20, penalty: 6 }
     ])

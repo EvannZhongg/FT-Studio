@@ -1,24 +1,28 @@
 import { shallowRef, watch } from 'vue'
-import { rankContestants } from './liveRanking.mjs'
+import { createLiveRanking, DEFAULT_RANKING_INTERVAL } from './liveRanking.mjs'
 
-export function useLiveRanking(store, getRanking) {
+export function useLiveRanking(store, getRanking, interval = () => DEFAULT_RANKING_INTERVAL) {
   const ranking = shallowRef([])
   const error = shallowRef(false)
+  const movement = shallowRef(0)
 
   watch(
-    () => (store.matchStatus.state === 'active' ? store.currentContext : null),
+    () => (['active', 'stopping'].includes(store.matchStatus.state) ? store.currentContext : null),
     async (context, _, onCleanup) => {
       ranking.value = []
+      movement.value = 0
       error.value = false
       if (!context?.contestantName) return
 
       let cancelled = false
       let timer
-      let unsubscribe
+      let movementTimer
+      const watchers = []
       onCleanup(() => {
         cancelled = true
         clearTimeout(timer)
-        unsubscribe?.()
+        clearTimeout(movementTimer)
+        for (const stop of watchers) stop()
       })
 
       try {
@@ -32,18 +36,61 @@ export function useLiveRanking(store, getRanking) {
           return
         }
 
-        // Each notification replaces a whole referee total. Read the latest totals
-        // together, including updates received while the snapshot was in flight.
-        const refresh = () => {
+        let update = createLiveRanking(snapshot)
+        const refresh = (reset = false) => {
+          clearTimeout(timer)
           timer = undefined
-          ranking.value = rankContestants(snapshot, store.referees)
+          if (reset) update = createLiveRanking(snapshot)
+          const previous = ranking.value.find((row) => row.current)
+          const next = update(store.referees)
+          const current = next.find((row) => row.current)
+          if (reset || (previous && previous.rank !== current.rank)) {
+            clearTimeout(movementTimer)
+            movement.value = reset ? 0 : previous.rank - current.rank
+            if (movement.value)
+              movementTimer = setTimeout(() => {
+                movement.value = 0
+              }, 1600)
+          }
+          ranking.value = next
         }
         refresh()
-        unsubscribe = watch(
-          () => ({ ...store.referees }),
-          () => {
-            timer ??= setTimeout(refresh, 100)
-          }
+
+        // Ignore connection notifications and disabled penalties. Never postpone a
+        // pending refresh on a burst; consume the newest totals from all judges together.
+        const countedPenalty = (ref) =>
+          snapshot.penaltyEnabled && ref?.mode === 'DUAL' ? (ref.penalty ?? 0) : 0
+        const changed = (a, b) =>
+          a?.total !== b?.total ||
+          countedPenalty(a) !== countedPenalty(b) ||
+          (snapshot.penaltyEnabled && a?.mode !== b?.mode)
+        watchers.push(
+          watch(
+            () => ({ ...store.referees }),
+            (now, before) => {
+              if (!Object.keys({ ...before, ...now }).some((key) => changed(now[key], before[key])))
+                return
+              // A net zero after ordinary deductions is still a scored performance.
+              if (
+                Object.values(now).every(
+                  (ref) => !ref.plus && !ref.minus && !ref.total && !countedPenalty(ref)
+                )
+              ) {
+                refresh(true)
+              } else {
+                timer ??= setTimeout(refresh, interval())
+              }
+            }
+          ),
+          watch(interval, () => {
+            if (timer !== undefined) refresh()
+          }),
+          watch(
+            () => store.matchStatus.state,
+            (state) => {
+              if (state === 'stopping') refresh(true)
+            }
+          )
         )
       } catch (cause) {
         if (cancelled) return
@@ -53,5 +100,5 @@ export function useLiveRanking(store, getRanking) {
     },
     { immediate: true, flush: 'sync' }
   )
-  return { ranking, error }
+  return { ranking, error, movement }
 }
