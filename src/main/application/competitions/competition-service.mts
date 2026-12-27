@@ -147,7 +147,15 @@ function normalizeGroup(value: unknown): CompetitionGroupConfig {
     }
     return normalized
   })
-  return { name, refCount: Number(value.refCount), players, referees }
+  return {
+    name,
+    refCount: Number(value.refCount),
+    players,
+    referees,
+    ...(value.refereeBindingsCleared === true && deviceIds.size === 0
+      ? { refereeBindingsCleared: true as const }
+      : {})
+  }
 }
 
 function normalizeReferee(value: unknown): CompetitionRefereeConfig {

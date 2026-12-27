@@ -11,10 +11,24 @@ export function findGroupAttempt(progress, stageId, groupName, attemptNumber) {
   )
 }
 
+function afterCurrent(items, index) {
+  return [...items.slice(index + 1), ...items.slice(0, Math.max(0, index))]
+}
+
 export function nextContestant(contestants, name, predicate = isUnfinished) {
   const index = contestants.findIndex((contestant) => contestant.name === name)
-  const ordered = [...contestants.slice(index + 1), ...contestants.slice(0, Math.max(0, index))]
-  return ordered.find(predicate)
+  return afterCurrent(contestants, index).find(predicate)
+}
+
+export function nextGroupOptions(progress, stageId, groupName, attemptNumber) {
+  const groups = progress.attempts.filter(
+    (entry) => entry.stageId === stageId && entry.attemptNumber === attemptNumber
+  )
+  const index = groups.findIndex((entry) => entry.groupName === groupName)
+  return afterCurrent(groups, index).flatMap((entry) => {
+    const contestant = entry.contestants.find(isUnfinished)
+    return contestant ? [{ groupName: entry.groupName, contestantName: contestant.name }] : []
+  })
 }
 
 export function getRunContext(progress, stages) {

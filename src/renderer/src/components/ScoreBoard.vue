@@ -81,7 +81,7 @@
         <button
           class="btn-tool btn-zero"
           :disabled="interactionBusy"
-          @click="handleResetOnly"
+          @click="handleResetOnly('button')"
           :title="$t('sb_btn_zero')"
         >
           <RotateCcw :size="16" />
@@ -108,9 +108,9 @@
         v-if="store.matchStatus.worker === 'error'"
         class="health-retry"
         type="button"
-        :disabled="isRetryingWorker"
-        :title="$t(isRetryingWorker ? 'status_retrying_worker' : 'btn_retry_worker')"
-        :aria-label="$t(isRetryingWorker ? 'status_retrying_worker' : 'btn_retry_worker')"
+        :disabled="interactionBusy"
+        :title="$t(isRetryingWorker ? 'status_retrying_worker' : 'match_retry_failed_devices')"
+        :aria-label="$t(isRetryingWorker ? 'status_retrying_worker' : 'match_retry_failed_devices')"
         @click="retryPlatformWorker"
       >
         <RotateCcw :size="14" :class="{ spinning: isRetryingWorker }" />
@@ -535,14 +535,48 @@
       padding="0"
       variant="workbench"
       :close-on-backdrop="false"
+      :close-on-escape="!isContextChanging"
       @close="showAllDoneDialog = false"
     >
       <div class="modal-content">
         <h3>{{ $t('match_finish_group') }}</h3>
         <p>{{ $t('match_finish_group_message', { name: store.currentContext.contestantName }) }}</p>
-        <div class="modal-actions">
-          <button class="btn-cancel" @click="showAllDoneDialog = false">{{ $t('btn_cancel') }}</button>
-          <button class="btn-confirm" @click="finishAttempt('complete', true)">{{ $t('match_finish_group') }}</button>
+        <label v-if="nextGroups.length" class="next-group-field">
+          <span>{{ $t('match_next_group') }}</span>
+          <select
+            v-model="selectedNextGroupName"
+            :disabled="interactionBusy"
+            @change="groupAdvanceError = ''"
+          >
+            <option v-for="group in nextGroups" :key="group.groupName" :value="group.groupName">
+              {{ group.groupName }} · {{ group.contestantName }}
+            </option>
+          </select>
+        </label>
+        <p v-if="groupAdvanceError" role="alert">{{ groupAdvanceError }}</p>
+        <div class="modal-actions vertical-actions">
+          <button
+            v-if="nextGroups.length"
+            class="btn-confirm large"
+            :disabled="interactionBusy || !selectedNextGroup"
+            @click="advanceGroup"
+          >
+            {{ $t('match_advance_group') }}
+          </button>
+          <button
+            class="btn-cancel large"
+            :disabled="interactionBusy"
+            @click="finishAttempt('complete', true)"
+          >
+            {{ $t('match_finish_group_exit') }}
+          </button>
+          <button
+            class="btn-cancel large"
+            :disabled="interactionBusy"
+            @click="showAllDoneDialog = false"
+          >
+            {{ $t('btn_cancel') }}
+          </button>
         </div>
       </div>
     </DialogShell>
@@ -585,7 +619,14 @@ import {
   createSwitchOperationGate,
   resolveTargetMediaInput
 } from '../features/scoring/mediaSwitch.mjs'
-import { canPlay, findGroupAttempt, nextContestant, nextFreeContestantName } from '../features/competitions/progress.mjs'
+import {
+  canPlay,
+  findGroupAttempt,
+  nextContestant,
+  nextFreeContestantName,
+  nextGroupOptions
+} from '../features/competitions/progress.mjs'
+import { resolveGroupBindings } from '../features/competitions/stageDrafts.mjs'
 import MediaPlayer from './MediaPlayer.vue'
 import ScoreOverlayPanel from './ScoreOverlayPanel.vue'
 import ScoreDisplayModeSwitch from './ScoreDisplayModeSwitch.vue'
@@ -603,7 +644,10 @@ const { t } = useI18n()
 const isAutoNext = ref(true)
 const showResetDialog = ref(false)
 const showZeroDialog = ref(false)
+let zeroResetTrigger = 'button'
 const showAllDoneDialog = ref(false)
+const selectedNextGroupName = ref('')
+const groupAdvanceError = ref('')
 const showSkipDialog = ref(false)
 const showExitDialog = ref(false)
 const showInvalidateDialog = ref(false)
@@ -624,7 +668,14 @@ const isContextChanging = ref(false)
 const progressReady = ref(false)
 const appendingPlayer = ref(false)
 const resettingScore = ref(false)
-const interactionBusy = computed(() => props.exiting || isContextChanging.value || appendingPlayer.value || resettingScore.value)
+const interactionBusy = computed(
+  () =>
+    props.exiting ||
+    isContextChanging.value ||
+    appendingPlayer.value ||
+    resettingScore.value ||
+    isRetryingWorker.value
+)
 const isRetryingWorker = ref(false)
 const contextSwitchError = ref('')
 const showMediaSwitchDialog = ref(false)
@@ -761,6 +812,19 @@ const previousPlayer = computed(() => currentGroupPlayers.value.slice(0, Math.ma
 const followingPlayer = computed(() => currentGroupPlayers.value.slice(currentIdx.value + 1).find(canPlay))
 const nextPlayer = computed(() => nextContestant(currentGroupPlayers.value, store.currentContext.contestantName))
 const isLastUnfinished = computed(() => progressReady.value && isTournament.value && !nextPlayer.value)
+const nextGroups = computed(() =>
+  isLastUnfinished.value
+    ? nextGroupOptions(
+        store.competitionProgress,
+        competitionStore.activeStageId,
+        store.currentContext.groupName,
+        competitionStore.activeAttemptNumber
+      )
+    : []
+)
+const selectedNextGroup = computed(() =>
+  nextGroups.value.find((group) => group.groupName === selectedNextGroupName.value)
+)
 const canSkip = computed(() => progressReady.value && currentIdx.value >= 0 &&
   !currentGroupPlayers.value[currentIdx.value].hasScore && !store.matchStatus.lastSavedAt)
 let removeShortcutListener = () => {}
@@ -780,17 +844,18 @@ const refreshProgress = async () => {
 }
 
 // 执行快捷键动作
-const runScoringAction = (action) => {
+const runScoringAction = (action, trigger) => {
   if (interactionBusy.value || showExitDialog.value || showSkipDialog.value ||
     showAllDoneDialog.value || showZeroDialog.value || showInvalidateDialog.value || showDraftLeaveDialog.value) return
   if (action === 'next') {
     handleNextClick()
   } else {
-    handleResetOnly()
+    handleResetOnly(trigger)
   }
 }
 
-const executeShortcutAction = () => runScoringAction(isAutoNext.value ? 'next' : 'reset')
+const executeShortcutAction = () =>
+  runScoringAction(isAutoNext.value ? 'next' : 'reset', 'shortcut')
 
 // 封装注册逻辑
 const registerShortcut = async (shortcut) => {
@@ -816,7 +881,10 @@ onMounted(async () => {
   if (window.ftEngine?.shortcuts) {
     removeShortcutListener = window.ftEngine.shortcuts.onTriggered(executeShortcutAction)
   }
-  if (window.ftEngine?.overlay) removeOverlayActionListener = window.ftEngine.overlay.onScoreAction(runScoringAction)
+  if (window.ftEngine?.overlay)
+    removeOverlayActionListener = window.ftEngine.overlay.onScoreAction((action) =>
+      runScoringAction(action, 'overlay')
+    )
 
   window.addEventListener('keydown', handleGlobalKeydown)
 })
@@ -852,6 +920,8 @@ const handleNextClick = async () => {
     return
   }
   if (isTournament.value) {
+    selectedNextGroupName.value = nextGroups.value[0]?.groupName ?? ''
+    groupAdvanceError.value = ''
     showAllDoneDialog.value = true
     return
   }
@@ -892,6 +962,30 @@ const finishAttempt = (action, continueSetup = false) => {
   showExitDialog.value = false
   showInvalidateDialog.value = false
   emit('finish', action, continueSetup)
+}
+
+const advanceGroup = async () => {
+  const target = selectedNextGroup.value
+  if (!target || interactionBusy.value) return
+  const group = competitionStore.activeGroups.find(({ name }) => name === target.groupName)
+  if (!group) return
+  const referees = resolveGroupBindings(group, store.competitionProgress.refereeDefaults)
+  isContextChanging.value = true
+  groupAdvanceError.value = ''
+  try {
+    await store.advanceGroup({ ...target, referees })
+    showVideoWorkspace.value = false
+    showAllDoneDialog.value = false
+    await refreshProgress()
+  } catch (error) {
+    const incompatible = String(error?.message).includes('MATCH_NEXT_GROUP_DEVICE_LAYOUT')
+    groupAdvanceError.value = t(
+      incompatible ? 'match_group_devices_differ' : 'match_group_advance_failed'
+    )
+    console.error('Group advance failed:', error)
+  } finally {
+    isContextChanging.value = false
+  }
 }
 
 const openInvalidateDialog = () => {
@@ -1105,8 +1199,9 @@ const saveDraftAndContinueSwitch = async () => {
   if (target) await requestContestantSwitch(target.name, target.disposition)
 }
 
-const handleResetOnly = () => {
+const handleResetOnly = (trigger) => {
   if (interactionBusy.value) return
+  zeroResetTrigger = trigger
   if (settingsStore.appSettings.suppress_zero_confirm) {
     confirmZeroReset()
   } else {
@@ -1122,7 +1217,7 @@ const confirmZeroReset = async () => {
   showZeroDialog.value = false
   resettingScore.value = true
   try {
-    await store.resetAll()
+    await store.resetAll(zeroResetTrigger)
     await refreshProgress()
   } catch (error) {
     console.error('Reset score failed:', error)
@@ -1649,6 +1744,12 @@ const confirmOverlay = async () => {
     &.connected {
       background: #2ecc71;
     }
+    &.connecting {
+      background: #e0ad42;
+    }
+    &.error {
+      background: var(--workbench-danger);
+    }
   }
   .score-main {
     font-size: 4rem;
@@ -1798,6 +1899,27 @@ const confirmOverlay = async () => {
 }
 .vertical-actions {
   flex-direction: column;
+}
+.next-group-field {
+  display: grid;
+  gap: 6px;
+  text-align: left;
+  color: var(--workbench-text-secondary);
+  font-size: 0.85rem;
+}
+.next-group-field select {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--workbench-border);
+  border-radius: 5px;
+  background: var(--workbench-surface);
+  color: var(--workbench-text);
+  font: inherit;
+}
+.next-group-field select:focus-visible {
+  outline: 2px solid var(--workbench-accent);
+  outline-offset: 2px;
 }
 .btn-confirm {
   background: #3498db;

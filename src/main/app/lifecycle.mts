@@ -6,6 +6,7 @@ interface AppLifecycleDependencies {
   createMainWindow: () => void
   unregisterShortcuts: () => void
   closeDatabase: () => void
+  closeLogs: () => Promise<void>
   terminateWorker: () => void
   stopWorker: () => Promise<void>
 }
@@ -19,12 +20,14 @@ export function registerAppLifecycle(app: App, dependencies: AppLifecycleDepende
     dependencies.unregisterShortcuts()
     dependencies.closeDatabase()
     dependencies.terminateWorker()
+    void dependencies.closeLogs()
   })
 
   app.on('window-all-closed', async () => {
     if (dependencies.isMac) return
     await dependencies.stopWorker()
     dependencies.closeDatabase()
+    await dependencies.closeLogs()
     app.quit()
   })
 }

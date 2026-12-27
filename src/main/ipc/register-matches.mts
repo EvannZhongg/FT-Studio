@@ -2,7 +2,7 @@ import { ipcMain } from 'electron'
 import { IPC_CHANNELS, type MatchStopResult } from '../../shared/ipc-contract'
 import type { CompetitionService } from '../application/competitions/competition-service.mts'
 import { resolveAndNormalizeMediaUrl } from '../../shared/media/normalize-media-url.mts'
-import type { MatchSessionService, MatchStartInput } from '../match/match-session.mts'
+import type { MatchSessionService } from '../match/match-session.mts'
 import { requireDatabase, type IpcRegistrationContext } from './context.mts'
 
 export function registerMatchIpc(
@@ -17,12 +17,17 @@ export function registerMatchIpc(
     const sourceKey = input?.sourceKey
     const config = typeof sourceKey === 'string' ? competitionService.get(sourceKey) : null
     if (!config) throw new Error('MATCH_PROJECT_NOT_FOUND')
-    return matchSession.start(input as MatchStartInput)
+    return matchSession.start(input)
   })
 
   ipcMain.handle(IPC_CHANNELS.match.transitionContext, async (event, input) => {
     context.assertMainSender(event)
     return matchSession.transitionContext(input)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.match.advanceGroup, (event, input) => {
+    context.assertMainSender(event)
+    return matchSession.advanceGroup(input)
   })
 
   ipcMain.handle(IPC_CHANNELS.match.enter, (event) => {
@@ -85,9 +90,17 @@ export function registerMatchIpc(
     return requireDatabase(context.getDatabase).getCompetitionProgress(sourceKey)
   })
 
-  ipcMain.handle(IPC_CHANNELS.match.reset, async (event) => {
+  ipcMain.handle(IPC_CHANNELS.match.reset, async (event, trigger) => {
     context.assertMainSender(event)
-    return matchSession.reset()
+    if (
+      trigger !== undefined &&
+      trigger !== 'button' &&
+      trigger !== 'shortcut' &&
+      trigger !== 'overlay'
+    ) {
+      throw new Error('IPC_INVALID_MATCH_ACTION')
+    }
+    return matchSession.reset(trigger)
   })
 
   ipcMain.handle(IPC_CHANNELS.match.stop, async (event, action) => {

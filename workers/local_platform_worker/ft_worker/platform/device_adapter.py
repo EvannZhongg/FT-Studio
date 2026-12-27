@@ -37,10 +37,10 @@ class BleakSerialDeviceAdapter:
       return None
     return await BleakScanner.find_device_by_address(device_id, timeout=timeout)
 
-  def create_ble_client(self, device, disconnected_callback):
+  def create_ble_client(self, device, disconnected_callback, *, timeout: float):
     if not self.ble_available:
       raise RuntimeError("BLE is unavailable")
-    return BleakClient(device, disconnected_callback=disconnected_callback)
+    return BleakClient(device, disconnected_callback=disconnected_callback, timeout=timeout)
 
   def list_serial_ports(self):
     if not self.usb_available:

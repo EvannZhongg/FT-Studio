@@ -65,19 +65,19 @@ export class StageRepository {
 
   update(stageId: string, input: StageConfigInput): CompetitionStageConfig {
     const database = this.connection.requireDatabase()
-    const stage = this.requireStage(database, stageId)
-    if (stage.competition_status !== 'draft' || stage.status !== 'draft') {
-      throw new Error('STAGE_STRUCTURE_LOCKED')
-    }
-    if (this.countEvents(database, stageId) > 0) throw new Error('STAGE_STRUCTURE_LOCKED')
-    this.assertUniqueName(database, stage.competition_id, input.name, stageId)
-
     database.exec('BEGIN IMMEDIATE')
     try {
-      database
-        .prepare('UPDATE stages SET name = ?, attempts = ? WHERE id = ?')
-        .run(input.name, input.attempts, stageId)
-      replaceStageGraph(database, stage.competition_id, stageId, input.attempts, input.groups)
+      const stage = this.requireStage(database, stageId)
+      if (stage.competition_status === 'draft' && stage.status === 'draft') {
+        if (this.countEvents(database, stageId) > 0) throw new Error('STAGE_STRUCTURE_LOCKED')
+        this.assertUniqueName(database, stage.competition_id, input.name, stageId)
+        database
+          .prepare('UPDATE stages SET name = ?, attempts = ? WHERE id = ?')
+          .run(input.name, input.attempts, stageId)
+        replaceStageGraph(database, stage.competition_id, stageId, input.attempts, input.groups)
+      } else {
+        this.updateUnplayedGroupRefereeCounts(database, stage, input)
+      }
       this.touchCompetition(database, stage.competition_id)
       database.exec('COMMIT')
     } catch (error) {
@@ -85,6 +85,50 @@ export class StageRepository {
       throw error
     }
     return this.requireConfig(stageId)
+  }
+
+  private updateUnplayedGroupRefereeCounts(
+    database: DatabaseSync,
+    stage: StageRow,
+    input: StageConfigInput
+  ): void {
+    const storedGroups = readStageGroups(database, stage.id)
+    if (
+      stage.competition_status !== 'active' ||
+      stage.status === 'completed' ||
+      stage.name !== input.name ||
+      stage.attempts !== input.attempts ||
+      storedGroups.length !== input.groups.length
+    )
+      throw new Error('STAGE_STRUCTURE_LOCKED')
+
+    for (const [index, group] of input.groups.entries()) {
+      const stored = storedGroups[index]
+      const expectedReferees = stored.referees.filter(({ index }) => index <= group.refCount)
+      if (
+        group.name !== stored.name ||
+        group.refereeBindingsCleared !== stored.refereeBindingsCleared ||
+        JSON.stringify(group.players) !== JSON.stringify(stored.players) ||
+        JSON.stringify(group.referees) !== JSON.stringify(expectedReferees)
+      )
+        throw new Error('STAGE_STRUCTURE_LOCKED')
+      if (group.refCount === stored.refCount) continue
+
+      const result = database
+        .prepare(
+          `
+        UPDATE competition_groups AS g SET referee_count = ?
+        WHERE g.stage_id = ? AND g.name = ? AND NOT EXISTS (
+          SELECT 1 FROM contestants p JOIN match_sessions m ON m.contestant_id = p.id
+          WHERE p.group_id = g.id AND (m.status IN ('active', 'completed') OR EXISTS (
+            SELECT 1 FROM score_events e WHERE e.match_session_id = m.id
+          ))
+        )
+      `
+        )
+        .run(group.refCount, stage.id, group.name)
+      if (Number(result.changes) !== 1) throw new Error('STAGE_GROUP_REFEREE_COUNT_LOCKED')
+    }
   }
 
   reorder(competitionId: string, stageIds: string[]): CompetitionStageConfig[] {

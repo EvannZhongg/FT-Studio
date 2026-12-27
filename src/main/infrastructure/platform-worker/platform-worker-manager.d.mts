@@ -3,9 +3,9 @@ import type { WorkerClient } from '../../worker/worker-client.mjs'
 interface PlatformWorkerManagerDependencies {
   createClient: () => WorkerClient
   onEvent: (message: unknown) => void
-  onUnavailable: () => void
+  onUnavailable: (exit: { code: number | null; signal: string | null }) => void
   isSessionActive: () => boolean
-  reconnectSession: () => Promise<unknown>
+  reconnectSession: (reason: 'manual_retry' | 'worker_restart') => Promise<unknown>
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   schedule?: typeof setTimeout
   cancel?: typeof clearTimeout

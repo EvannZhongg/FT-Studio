@@ -9,11 +9,18 @@ export function readStageGroups(database: DatabaseSync, stageId: string): Compet
   const groupRows = database
     .prepare(
       `
-      SELECT id, name, referee_count
-      FROM competition_groups WHERE stage_id = ? ORDER BY position
+      SELECT g.id, g.name, g.referee_count, cleared.group_id IS NOT NULL AS bindings_cleared
+      FROM competition_groups g
+      LEFT JOIN group_referee_bindings_cleared cleared ON cleared.group_id = g.id
+      WHERE g.stage_id = ? ORDER BY g.position
     `
     )
-    .all(stageId) as Array<{ id: string; name: string; referee_count: number }>
+    .all(stageId) as Array<{
+    id: string
+    name: string
+    referee_count: number
+    bindings_cleared: number
+  }>
   return groupRows.map((group) => {
     const players = database
       .prepare('SELECT name FROM contestants WHERE group_id = ? ORDER BY position')
@@ -26,16 +33,17 @@ export function readStageGroups(database: DatabaseSync, stageId: string): Compet
           MAX(CASE WHEN db.role = 'secondary' THEN db.device_id ELSE '' END) AS secondary_device_id
         FROM referees r
         LEFT JOIN device_bindings db ON db.referee_id = r.id
-        WHERE r.group_id = ?
+        WHERE r.group_id = ? AND r.referee_index <= ?
         GROUP BY r.id
         ORDER BY r.referee_index
       `
       )
-      .all(group.id) as Array<Record<string, string | number>>
+      .all(group.id, group.referee_count) as Array<Record<string, string | number>>
     return {
       name: group.name,
       refCount: Number(group.referee_count),
       players: players.map((player) => player.name),
+      ...(group.bindings_cleared ? { refereeBindingsCleared: true as const } : {}),
       referees: referees.map((referee) => ({
         index: Number(referee.referee_index),
         name: String(referee.name),
@@ -150,6 +158,11 @@ export function replaceStageGraph(
         .run(refereeId, groupId, referee.index, referee.name, referee.mode)
       writeDeviceBindings(database, competitionId, stageId, refereeId, referee)
     })
+    if (group.refereeBindingsCleared) {
+      database
+        .prepare('INSERT INTO group_referee_bindings_cleared (group_id) VALUES (?)')
+        .run(groupId)
+    }
   })
 }
 
@@ -210,7 +223,8 @@ export function saveGroupReferees(
   competitionId: string,
   stageId: string,
   groupName: string,
-  referees: CompetitionRefereeConfig[]
+  referees: CompetitionRefereeConfig[],
+  saveDeviceBindings: boolean
 ): void {
   const group = database
     .prepare('SELECT id, referee_count FROM competition_groups WHERE stage_id = ? AND name = ?')
@@ -232,7 +246,21 @@ export function saveGroupReferees(
     `
       )
       .run(id, group.id, referee.index, referee.name, referee.mode)
-    database.prepare('DELETE FROM device_bindings WHERE referee_id = ?').run(id)
-    writeDeviceBindings(database, competitionId, stageId, id, referee)
+    if (saveDeviceBindings) {
+      database.prepare('DELETE FROM device_bindings WHERE referee_id = ?').run(id)
+      writeDeviceBindings(database, competitionId, stageId, id, referee)
+    }
+  }
+  if (saveDeviceBindings) {
+    database.prepare('DELETE FROM group_referee_bindings_cleared WHERE group_id = ?').run(group.id)
+    if (
+      !referees.some(
+        ({ primaryDeviceId, secondaryDeviceId }) => primaryDeviceId || secondaryDeviceId
+      )
+    ) {
+      database
+        .prepare('INSERT INTO group_referee_bindings_cleared (group_id) VALUES (?)')
+        .run(group.id)
+    }
   }
 }

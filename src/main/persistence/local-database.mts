@@ -176,17 +176,23 @@ export class LocalDatabase {
     return this.matches.appendScoreEvent(input)
   }
 
-  activateMatchSession(context: MatchProgressContext, occurredAt: string, referees?: CompetitionRefereeConfig[]): void {
-    this.matchProgress.activate(context, occurredAt, referees)
+  activateMatchSession(
+    context: MatchProgressContext,
+    occurredAt: string,
+    referees?: CompetitionRefereeConfig[],
+    saveDeviceBindings = true
+  ): void {
+    this.matchProgress.activate(context, occurredAt, referees, saveDeviceBindings)
   }
 
   transitionMatchSession(
     current: MatchProgressContext,
     next: MatchProgressContext,
     disposition: Exclude<AttemptExit, 'invalidate'>,
-    occurredAt: string
+    occurredAt: string,
+    nextReferees?: CompetitionRefereeConfig[]
   ): void {
-    this.matchProgress.transition(current, next, disposition, occurredAt)
+    this.matchProgress.transition(current, next, disposition, occurredAt, nextReferees)
   }
 
   finishMatchSession(context: MatchProgressContext, disposition: AttemptExit, occurredAt: string): void {
@@ -246,12 +252,15 @@ export class LocalDatabase {
     return this.replay.get(sourceKey, groupName, contestantName)
   }
 
-  getReport(sourceKey: string): CompetitionReport | null {
-    return this.reports.get(sourceKey)
+  getReport(sourceKey: string, stageId?: string): CompetitionReport | null {
+    return this.reports.get(sourceKey, stageId)
   }
 
-  getCompetitionExportSnapshot(sourceKey: string): CompetitionExportSnapshot | null {
-    return this.exports.getCompetitionSnapshot(sourceKey)
+  getCompetitionExportSnapshot(
+    sourceKey: string,
+    stageId?: string
+  ): CompetitionExportSnapshot | null {
+    return this.exports.getCompetitionSnapshot(sourceKey, stageId)
   }
 
   getScoreEvents(): StoredScoreEvent[] {

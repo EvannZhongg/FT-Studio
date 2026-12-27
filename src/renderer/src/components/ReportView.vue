@@ -1,14 +1,22 @@
 <template>
   <div class="report-view">
     <div class="sidebar">
+      <label v-if="stages.length > 1" class="stage-picker">
+        <span>{{ $t('wiz_stage_list_title') }}</span>
+        <select v-model="selectedStageId">
+          <option v-for="stage in stages" :key="stage.id" :value="stage.id">
+            {{ stage.name }}
+          </option>
+        </select>
+      </label>
       <div class="sidebar-header">{{ $t('rpt_lbl_groups') }}</div>
       <div class="group-list">
         <div
           v-for="group in groups"
           :key="group.name"
           class="group-item"
-          :class="{ active: currentGroup?.name === group.name }"
-          @click="currentGroup = group"
+          :class="{ active: currentGroupName === group.name }"
+          @click="currentGroupName = group.name"
         >
           {{ group.name }}
         </div>
@@ -25,11 +33,16 @@
         </div>
 
         <div class="bar-right">
-          <button class="btn-export-details" @click="openExportModal">
+          <button class="btn-export-details" :disabled="!hasGroupScores" @click="openExportModal">
             {{ $t('rpt_btn_details') }}
           </button>
 
-          <button class="btn-export-csv" @click="exportCSV" :title="$t('rpt_btn_csv')">
+          <button
+            class="btn-export-csv"
+            :disabled="!hasGroupScores"
+            :title="$t('rpt_btn_csv')"
+            @click="exportCSV"
+          >
             {{ $t('rpt_btn_csv') }}
           </button>
 
@@ -42,7 +55,8 @@
 
       <p v-if="exportError" class="report-error" role="status">{{ exportError }}</p>
 
-      <div v-if="viewMode === 'SCALED'" class="table-container">
+      <p v-if="!hasGroupScores" class="report-status" role="status">{{ $t('rpt_no_scores') }}</p>
+      <div v-else-if="viewMode === 'SCALED'" class="table-container">
         <table class="striped-table">
           <thead>
             <tr>
@@ -74,7 +88,7 @@
         </table>
       </div>
 
-      <div v-if="viewMode === 'RAW'" class="table-container">
+      <div v-else class="table-container">
         <table class="striped-table">
           <thead>
             <tr>
@@ -105,6 +119,9 @@
           </tbody>
         </table>
       </div>
+    </div>
+    <div v-else class="main-content">
+      <p class="report-status" role="status">{{ $t(reportStatus) }}</p>
     </div>
 
     <DialogShell
@@ -218,15 +235,24 @@ import { useI18n } from 'vue-i18n'
 import { Info } from 'lucide-vue-next'
 import DialogShell from './DialogShell.vue'
 
-const props = defineProps(['projectDir'])
+const props = defineProps({ projectDir: { type: String, required: true } })
 defineEmits(['back'])
 const replayStore = useReplayStore()
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
+const stages = ref([])
+const selectedStageId = ref('')
+const reportStatus = ref('competition_loading')
 const groups = ref([])
-const currentGroup = ref(null)
+const currentGroupName = ref('')
+const currentGroup = computed(() =>
+  groups.value.find(({ name }) => name === currentGroupName.value)
+)
 const scoresData = ref({})
+const hasGroupScores = computed(() =>
+  Boolean(Object.keys(scoresData.value[currentGroupName.value] ?? {}).length)
+)
 const viewMode = ref('SCALED')
 const scaleRatio = ref(60)
 
@@ -245,16 +271,50 @@ const exportOpts = ref({
 })
 const exportError = ref('')
 
+watch(
+  () => props.projectDir,
+  async (competitionId, _, onCleanup) => {
+    let cancelled = false
+    onCleanup(() => {
+      cancelled = true
+    })
+    stages.value = []
+    selectedStageId.value = ''
+    currentGroupName.value = ''
+    reportStatus.value = 'competition_loading'
+    const availableStages = await replayStore.fetchReportStages(competitionId)
+    if (cancelled) return
+    stages.value = availableStages ?? []
+    selectedStageId.value = stages.value[0]?.id ?? ''
+    if (!selectedStageId.value)
+      reportStatus.value = availableStages ? 'rpt_no_scores' : 'rpt_load_failed'
+  },
+  { immediate: true }
+)
+
+watch(selectedStageId, async (stageId, _, onCleanup) => {
+  let cancelled = false
+  onCleanup(() => {
+    cancelled = true
+  })
+  groups.value = []
+  scoresData.value = {}
+  showExportModal.value = false
+  exportError.value = ''
+  if (!stageId) return
+
+  reportStatus.value = 'competition_loading'
+  const data = await replayStore.fetchReportData(props.projectDir, stageId)
+  if (cancelled) return
+  reportStatus.value = data ? 'rpt_no_scores' : 'rpt_load_failed'
+  if (!data) return
+  groups.value = data.config.groups
+  scoresData.value = data.scores
+  if (!currentGroup.value) currentGroupName.value = groups.value[0]?.name ?? ''
+})
+
 onMounted(async () => {
   await settingsStore.fetchSettings()
-  if (props.projectDir) {
-    const data = await replayStore.fetchReportData(props.projectDir)
-    if (data) {
-      groups.value = data.config.groups || []
-      scoresData.value = data.scores || {}
-      if (groups.value.length > 0) currentGroup.value = groups.value[0]
-    }
-  }
 
   const savedPenaltyPref = settingsStore.getProjectPreference(props.projectDir, 'show_penalty', undefined)
   enablePenalty.value = savedPenaltyPref ?? true
@@ -448,15 +508,18 @@ const toggleSelectAll = (e) => {
 }
 
 const confirmBatchExport = async () => {
-  if (selectedPlayers.value.length === 0) return
+  const group = currentGroup.value
+  if (!group || selectedPlayers.value.length === 0) return
   exportError.value = ''
 
   const result = await replayStore.exportScoreDetails(
     props.projectDir,
-    currentGroup.value.name,
+    selectedStageId.value,
+    group.name,
     selectedPlayers.value,
     exportOpts.value
   )
+  if (currentGroup.value !== group) return
 
   if (result.status === 'saved') {
     showExportModal.value = false
@@ -468,20 +531,47 @@ const confirmBatchExport = async () => {
 
 // --- CSV 导出逻辑 ---
 const exportCSV = async () => {
-  if (!currentGroup.value) return
+  const group = currentGroup.value
+  if (!group) return
   exportError.value = ''
-  const result = await replayStore.exportReport(props.projectDir, currentGroup.value.name, {
+  const result = await replayStore.exportReport(
+    props.projectDir,
+    selectedStageId.value,
+    group.name,
+    {
     view: viewMode.value,
     scaleRatio: scaleRatio.value,
     includePenalty: enablePenalty.value
   })
-  if (result.status === 'error') exportError.value = t('rpt_msg_fail')
+  if (currentGroup.value === group && result.status === 'error')
+    exportError.value = t('rpt_msg_fail')
 }
 </script>
 
 <style scoped lang="scss">
 .report-view { display: flex; height: 100%; color: var(--workbench-text); background: var(--workbench-bg); }
 .report-error { margin: 10px 20px 0; padding: 9px 11px; border-left: 3px solid var(--workbench-danger); background: var(--workbench-danger-soft); color: var(--workbench-danger); font-size: 0.82rem; }
+.report-status {
+  color: var(--workbench-text-secondary);
+}
+
+.stage-picker {
+  display: grid;
+  gap: 6px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--workbench-border-subtle);
+  font-size: 0.875rem;
+
+  select {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid var(--workbench-border);
+    border-radius: 4px;
+    background: var(--workbench-surface-raised);
+    color: var(--workbench-text);
+    font: inherit;
+  }
+}
 
 .sidebar {
   width: 250px;
@@ -542,6 +632,11 @@ const exportCSV = async () => {
   border-radius: 6px;
   border: 1px solid var(--workbench-border-subtle);
   min-height: 50px;
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 
   .bar-left {
     display: flex;

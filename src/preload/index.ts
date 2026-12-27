@@ -39,6 +39,7 @@ const IPC_CHANNELS = {
     enter: 'match:enter',
     getStatus: 'match:get-status',
     transitionContext: 'match:transition-context',
+    advanceGroup: 'match:advance-group',
     beginPlayback: 'match:begin-playback',
     syncPlayback: 'match:sync-playback',
     mediaError: 'match:media-error',
@@ -136,12 +137,13 @@ const ftEngine = {
     start: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.start, input),
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.match.getStatus),
     transitionContext: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.transitionContext, input),
+    advanceGroup: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.advanceGroup, input),
     beginPlayback: (bindingVersionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.match.beginPlayback, bindingVersionId),
     syncPlayback: (playback) => ipcRenderer.invoke(IPC_CHANNELS.match.syncPlayback, playback),
     reportMediaError: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.mediaError, input),
     getProgress: (sourceKey) => ipcRenderer.invoke(IPC_CHANNELS.match.getProgress, sourceKey),
-    reset: () => ipcRenderer.invoke(IPC_CHANNELS.match.reset),
+    reset: (trigger) => ipcRenderer.invoke(IPC_CHANNELS.match.reset, trigger),
     stop: (action) => ipcRenderer.invoke(IPC_CHANNELS.match.stop, action),
     onRefereeUpdated: (callback) => subscribe(IPC_CHANNELS.match.refereeUpdated, callback),
     onContextUpdated: (callback) => subscribe(IPC_CHANNELS.match.contextUpdated, callback),
@@ -161,7 +163,7 @@ const ftEngine = {
       ipcRenderer.invoke(IPC_CHANNELS.replay.get, sourceKey, groupName, contestantName)
   },
   reports: {
-    get: (sourceKey) => ipcRenderer.invoke(IPC_CHANNELS.reports.get, sourceKey)
+    get: (sourceKey, stageId) => ipcRenderer.invoke(IPC_CHANNELS.reports.get, sourceKey, stageId)
   },
   projects: {
     create: (name, mode) => ipcRenderer.invoke(IPC_CHANNELS.projects.create, name, mode),

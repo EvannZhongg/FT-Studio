@@ -8,9 +8,74 @@ import test from 'node:test'
 
 import { LocalDatabase } from '../src/main/persistence/local-database.mts'
 import { MatchSessionService } from '../src/main/match/match-session.mts'
-import { getRunContext } from '../src/renderer/src/features/competitions/progress.mjs'
+import {
+  getRunContext,
+  nextGroupOptions
+} from '../src/renderer/src/features/competitions/progress.mjs'
+import {
+  createFreeModeStageInput,
+  createRefereeBindings,
+  resolveGroupBindings
+} from '../src/renderer/src/features/competitions/stageDrafts.mjs'
 
 const roots = []
+
+test('group advance offers unfinished groups in the current stage and attempt', () => {
+  const attempts = [
+    {
+      stageId: 'final',
+      groupName: '2A',
+      attemptNumber: 1,
+      contestants: [{ name: 'A', status: 'pending' }]
+    },
+    {
+      stageId: 'final',
+      groupName: '3A',
+      attemptNumber: 1,
+      contestants: [{ name: 'B', status: 'active' }]
+    },
+    {
+      stageId: 'final',
+      groupName: '4A',
+      attemptNumber: 1,
+      contestants: [{ name: 'C', status: 'completed' }]
+    },
+    {
+      stageId: 'final',
+      groupName: '5A',
+      attemptNumber: 1,
+      contestants: [
+        { name: 'D', status: 'skipped' },
+        { name: 'E', status: 'pending' }
+      ]
+    },
+    {
+      stageId: 'final',
+      groupName: '1A',
+      attemptNumber: 1,
+      contestants: [{ name: 'F', status: 'pending' }]
+    },
+    {
+      stageId: 'final',
+      groupName: '4A',
+      attemptNumber: 2,
+      contestants: [{ name: 'C', status: 'pending' }]
+    },
+    {
+      stageId: 'prelim',
+      groupName: '4A',
+      attemptNumber: 1,
+      contestants: [{ name: 'G', status: 'pending' }]
+    }
+  ]
+  assert.deepEqual(nextGroupOptions({ attempts }, 'final', '3A', 1), [
+    { groupName: '5A', contestantName: 'E' },
+    { groupName: '1A', contestantName: 'F' },
+    { groupName: '2A', contestantName: 'A' }
+  ])
+  assert.deepEqual(nextGroupOptions({ attempts }, 'final', '4A', 2), [])
+})
+
 const group = {
   name: 'Final',
   refCount: 1,
@@ -25,6 +90,26 @@ const group = {
     }
   ]
 }
+
+test('setup and group advance inherit counters while respecting names and explicit clears', () => {
+  const defaults = group.referees
+  const cleared = createRefereeBindings(1, [])
+  const local = { ...group, referees: [{ ...cleared[0], name: 'Local judge' }] }
+  const inherited = resolveGroupBindings(local, defaults)
+  assert.deepEqual(inherited, [{ ...defaults[0], name: 'Local judge' }])
+  assert.deepEqual(
+    resolveGroupBindings({ ...local, refereeBindingsCleared: true }, defaults),
+    local.referees
+  )
+  assert.deepEqual(
+    resolveGroupBindings(group, defaults, { devicesEdited: true, referees: cleared }),
+    cleared
+  )
+  const draft = { devicesEdited: false, referees: [{ ...cleared[0], name: 'Renamed' }] }
+  assert.deepEqual(resolveGroupBindings(group, [], draft), [{ ...defaults[0], name: 'Renamed' }])
+  const free = createFreeModeStageInput(1, { referees: createRefereeBindings(2, defaults) })
+  assert.deepEqual(free.groups[0].referees, defaults)
+})
 
 function createFixture() {
   const root = path.join(tmpdir(), `ft-engine-progress-${randomUUID()}`)
@@ -73,6 +158,78 @@ test.afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+test('inherits the latest devices without saving group bindings until they are explicitly edited', () => {
+  const { database, competition, stageId, context } = createFixture()
+  const at = '2026-07-19T00:00:00.000Z'
+  const second = { ...context('Alice'), groupName: 'Second' }
+  const third = { ...context('Alice'), groupName: 'Third' }
+  try {
+    database.updateStage(stageId, {
+      name: 'Main',
+      attempts: 1,
+      groups: [
+        group,
+        { ...group, name: 'Second', referees: [] },
+        { ...group, name: 'Third', referees: [] }
+      ]
+    })
+    run(database, 'DROP TABLE competition_referee_defaults')
+    run(database, 'DROP TABLE group_referee_bindings_cleared')
+    database.close()
+    database.open()
+
+    database.activateMatchSession(second, at, group.referees, false)
+    database.finishMatchSession(second, 'pause', at)
+    let groups = database.listStages(competition.id)[0].groups
+    assert.deepEqual(groups[0].referees, group.referees)
+    assert.equal(groups[1].referees[0].primaryDeviceId, '')
+    assert.equal(groups[1].refereeBindingsCleared, undefined)
+    assert.deepEqual(
+      database.getCompetitionProgress(competition.id).refereeDefaults,
+      group.referees
+    )
+
+    const edited = [{ ...group.referees[0], primaryDeviceId: 'other-device' }]
+    database.activateMatchSession(second, at, edited, true)
+    database.finishMatchSession(second, 'pause', at)
+    database.close()
+    database.open()
+    const defaults = database.getCompetitionProgress(competition.id).refereeDefaults
+    assert.deepEqual(defaults, edited)
+    database.activateMatchSession(third, at, createRefereeBindings(1, defaults), false)
+    database.finishMatchSession(third, 'pause', at)
+
+    const cleared = createRefereeBindings(1, [])
+    database.activateMatchSession(second, at, cleared, true)
+    groups = database.listStages(competition.id)[0].groups
+    assert.deepEqual(groups[0].referees, group.referees)
+    assert.deepEqual(groups[1].referees, cleared)
+    assert.equal(groups[1].refereeBindingsCleared, true)
+    assert.equal(groups[2].referees[0].primaryDeviceId, '')
+    assert.deepEqual(database.getCompetitionProgress(competition.id).refereeDefaults, edited)
+
+    run(
+      database,
+      `UPDATE competition_referee_defaults
+      SET source_stage_id = ?, source_group_name = 'Final', referees_json = ?
+      WHERE competition_id = ?`,
+      stageId,
+      JSON.stringify(group.referees),
+      competition.id
+    )
+    database.activateMatchSession(second, at, edited, true)
+    assert.equal(database.getCompetitionProgress(competition.id).refereeDefaultsPinned, true)
+    assert.deepEqual(
+      database.getCompetitionProgress(competition.id).refereeDefaults,
+      group.referees
+    )
+    database.activateMatchSession(context('Bob'), at, edited, true)
+    assert.deepEqual(database.getCompetitionProgress(competition.id).refereeDefaults, edited)
+  } finally {
+    database.close()
+  }
+})
+
 test('activates, switches and completes sessions with an immutable audit trail', () => {
   const { database, competition, stageId, context } = createFixture()
   try {
@@ -111,6 +268,47 @@ test('activates, switches and completes sessions with an immutable audit trail',
 
     const stage = database.listStages(competition.id)[0]
     assert.equal(database.completeStage(stage.id).status, 'completed')
+  } finally {
+    database.close()
+  }
+})
+
+test('commits the last contestant and first contestant of the next group together', () => {
+  const { database, competition, stageId, context } = createFixture()
+  const at = '2026-07-19T01:00:00.000Z'
+  const next = { ...context('Alice'), groupName: 'Second' }
+  try {
+    database.updateStage(stageId, {
+      name: 'Main',
+      attempts: 1,
+      groups: [group, { ...group, name: 'Second', referees: [] }]
+    })
+    database.activateMatchSession(context('Alice'), at)
+    assert.throws(
+      () => database.transitionMatchSession(context('Alice'), next, 'complete', at, group.referees),
+      /MATCH_GROUP_INCOMPLETE/
+    )
+    assert.deepEqual(
+      database
+        .getCompetitionProgress(competition.id)
+        .attempts.map(({ contestants }) => contestants.map(({ status }) => status)),
+      [
+        ['active', 'pending'],
+        ['pending', 'pending']
+      ]
+    )
+    database.transitionMatchSession(context('Alice'), context('Bob'), 'complete', at)
+    database.transitionMatchSession(context('Bob'), next, 'complete', at, group.referees)
+    const progress = database.getCompetitionProgress(competition.id)
+    assert.equal(progress.lastContext.groupName, 'Second')
+    assert.deepEqual(
+      progress.attempts.map(({ contestants }) => contestants.map(({ status }) => status)),
+      [
+        ['completed', 'completed'],
+        ['active', 'pending']
+      ]
+    )
+    assert.equal(database.listStages(competition.id)[0].groups[1].referees[0].primaryDeviceId, '')
   } finally {
     database.close()
   }

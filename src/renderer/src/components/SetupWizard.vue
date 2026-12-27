@@ -113,7 +113,29 @@
             <button v-if="currentEditStage.groups.length > 1" class="btn-delete-group" type="button" :disabled="!canEditCurrentStage" @click="deleteCurrentGroup"><Trash2 :size="16" /> {{ $t('btn_del_group') }}</button>
           </div>
           <div class="form-group"><label>{{ $t('wiz_lbl_grp_name') }}</label><input v-model="currentEditGroup.name" type="text" :disabled="!canEditCurrentStage" /></div>
-          <div class="form-group"><label>{{ $t('wiz_lbl_grp_ref') }}</label><input v-model.number="currentEditGroup.refCount" type="number" min="1" max="10" :disabled="!canEditCurrentStage" /></div>
+          <div class="form-group">
+            <label for="group-referee-count">{{ $t('wiz_lbl_grp_ref') }}</label>
+            <input
+              id="group-referee-count"
+              v-model.number="currentEditGroup.refCount"
+              type="number"
+              min="1"
+              max="32"
+              :disabled="!canEditRefereeCount || isSavingStages"
+            />
+            <small v-if="!canEditRefereeCount && currentEditStage.status !== 'completed'">
+              {{ $t('wiz_ref_count_locked') }}
+            </small>
+            <button
+              v-if="canEditRefereeCount && !canEditStageStructure"
+              class="btn-secondary"
+              type="button"
+              :disabled="!selectedRefereeCountChanged || isSavingStages"
+              @click="saveRefereeCountFromEditor"
+            >
+              {{ $t('wiz_save_ref_count') }}
+            </button>
+          </div>
           <div class="form-group">
             <div class="label-row">
               <label>{{ $t('wiz_lbl_player') }}</label>
@@ -124,9 +146,32 @@
         </div>
       </div>
       <p v-if="setupError" class="setup-error" role="alert">{{ setupError }}</p>
+      <p v-else-if="currentEditStage && !canOpenSelectedGroup" class="setup-notice" role="status">
+        {{
+          $t(
+            currentEditStage.status === 'completed'
+              ? 'wiz_run_stage_completed'
+              : 'wiz_run_stage_conflict'
+          )
+        }}
+      </p>
       <div class="actions">
         <button class="btn-secondary" @click="goToStep(1)">{{ $t('btn_back') }}</button>
-        <button class="btn-primary" :disabled="isSavingStages || !runnableStages.length" @click="handleStep2Next">{{ isSavingStages ? $t('status_saving') : $t(canEditStageStructure ? 'btn_save_next' : 'btn_next') }}</button>
+        <button
+          class="btn-primary"
+          :disabled="isSavingStages || !canOpenSelectedGroup"
+          @click="handleStep2Next"
+        >
+          {{
+            isSavingStages
+              ? $t('status_saving')
+              : $t(
+                  canEditStageStructure || selectedRefereeCountChanged
+                    ? 'btn_save_next'
+                    : 'btn_next'
+                )
+          }}
+        </button>
       </div>
     </div>
 
@@ -178,6 +223,7 @@
               v-model="bind.name"
               class="ref-name-input"
               :placeholder="$t('ph_judge_name')"
+              @change="rememberGroupBindings()"
             />
           </div>
           <div class="card-body">
@@ -190,8 +236,14 @@
             </div>
             <div class="row">
               <label>{{ $t('lbl_pri') }}</label>
-              <select v-model="bind.primaryDeviceId">
+              <select v-model="bind.primaryDeviceId" @change="rememberGroupBindings(true)">
                 <option value="">{{ $t('opt_select_default') }}</option>
+                <option
+                  v-if="bind.primaryDeviceId && !scannedAddresses.has(bind.primaryDeviceId)"
+                  :value="bind.primaryDeviceId"
+                >
+                  {{ bind.primaryDeviceId }}
+                </option>
                 <option v-for="d in getAvailableDevices(index, 'pri')" :key="d.address" :value="d.address">
                   {{ getDeviceDisplayName(d) }}
                 </option>
@@ -199,8 +251,14 @@
             </div>
             <div class="row" v-if="bind.mode === 'DUAL'">
               <label>{{ $t('lbl_sec') }}</label>
-              <select v-model="bind.secondaryDeviceId">
+              <select v-model="bind.secondaryDeviceId" @change="rememberGroupBindings(true)">
                 <option value="">{{ $t('opt_select_default') }}</option>
+                <option
+                  v-if="bind.secondaryDeviceId && !scannedAddresses.has(bind.secondaryDeviceId)"
+                  :value="bind.secondaryDeviceId"
+                >
+                  {{ bind.secondaryDeviceId }}
+                </option>
                 <option v-for="d in getAvailableDevices(index, 'sec')" :key="d.address" :value="d.address">
                   {{ getDeviceDisplayName(d) }}
                 </option>
@@ -253,8 +311,27 @@
           <p v-if="setupError" class="warn" role="alert">{{ setupError }}</p>
           <p v-else-if="showForceEntry" class="warn">{{ $t('msg_timeout') }}</p>
           <p v-else>{{ $t('status_waiting') }}...</p>
-          <button class="btn-secondary" :disabled="isEntering || isCancelling" @click="cancelConnect">{{ $t('btn_cancel') }}</button>
-          <button v-if="showForceEntry" class="btn-primary" :disabled="isEntering || isCancelling" @click="enterScoring">{{ $t(setupError ? 'btn_retry_match_enter' : 'btn_force') }}</button>
+          <button class="btn-secondary" :disabled="connectionBusy" @click="cancelConnect">
+            {{ $t('btn_cancel') }}
+          </button>
+          <button
+            v-if="showForceEntry"
+            class="btn-primary"
+            :disabled="connectionBusy"
+            @click="retryFailedConnections"
+          >
+            {{
+              $t(isRetryingConnections ? 'status_retrying_worker' : 'match_retry_failed_devices')
+            }}
+          </button>
+          <button
+            v-if="showForceEntry"
+            class="btn-secondary"
+            :disabled="connectionBusy"
+            @click="enterScoring"
+          >
+            {{ $t(setupError ? 'btn_retry_match_enter' : 'btn_force') }}
+          </button>
         </div>
       </div>
     </DialogShell>
@@ -398,6 +475,8 @@ import {
   clampAttempt,
   createFreeModeStageInput,
   createGroupDraft,
+  hasDeviceBinding,
+  resolveGroupBindings,
   toStageDraft,
   toStageInput
 } from '../features/competitions/stageDrafts.mjs'
@@ -415,6 +494,7 @@ const isScanning = ref(false)
 const isRetryingWorker = ref(false)
 const workerRetryAvailable = ref(false)
 const scannedDevices = ref([])
+const scannedAddresses = computed(() => new Set(scannedDevices.value.map(({ address }) => address)))
 const form = reactive({ projectName: 'New Match', mode: 'FREE', refCount: 1 })
 const stageDrafts = ref([])
 const currentEditStage = ref(null)
@@ -424,10 +504,16 @@ const selectedGroupNameToRun = ref('')
 const selectedAttemptToRun = ref(1)
 const selectedContestantNameToRun = ref('')
 const bindings = ref([])
+const groupBindingDrafts = new Map()
+let previousGroupBindings
 const isConnecting = ref(false)
 const isPreparing = ref(false)
 const isEntering = ref(false)
+const isRetryingConnections = ref(false)
 const isCancelling = ref(false)
+const connectionBusy = computed(
+  () => isEntering.value || isCancelling.value || isRetryingConnections.value
+)
 let connectionCancelled = false
 const showForceEntry = ref(false)
 const isSavingStages = ref(false)
@@ -441,10 +527,34 @@ const canEditStageStructure = computed(() => stageDrafts.value.length > 0 && sta
 const canEditCurrentStage = computed(() => canEditStageStructure.value && currentEditStage.value?.status === 'draft')
 const activeStage = computed(() => stageDrafts.value.find(stage => stage.status === 'active'))
 const runnableStages = computed(() => activeStage.value ? [activeStage.value] : stageDrafts.value.filter(stage => stage.status === 'draft'))
+const canOpenSelectedGroup = computed(
+  () =>
+    Boolean(currentEditGroup.value) &&
+    runnableStages.value.some(({ id }) => id === currentEditStage.value?.id)
+)
 const currentStageAttempts = computed(() => matchStore.competitionProgress.attempts.filter(({ stageId }) => stageId === currentEditStage.value?.id))
+const canEditRefereeCount = computed(
+  () =>
+    canEditCurrentStage.value ||
+    (currentEditStage.value?.status !== 'completed' &&
+      !currentStageAttempts.value.some(
+        ({ groupName, contestants }) =>
+          groupName === currentEditGroup.value?.name &&
+          contestants.some(
+            ({ status, hasScore }) => hasScore || status === 'active' || status === 'completed'
+          )
+      ))
+)
+const selectedRefereeCountChanged = computed(() => {
+  const storedStage = store.stages.find(({ id }) => id === currentEditStage.value?.id)
+  const storedGroup = storedStage?.groups.find(({ name }) => name === currentEditGroup.value?.name)
+  return Boolean(storedGroup && storedGroup.refCount !== currentEditGroup.value?.refCount)
+})
 const stageHasUnfinished = computed(() => !currentStageAttempts.value.length ||
   currentStageAttempts.value.some(({ contestants }) => contestants.some(isUnfinished)))
-const selectedStageToRun = computed(() => stageDrafts.value.find(stage => stage.id === selectedStageIdToRun.value))
+const selectedStageToRun = computed(() =>
+  store.stages.find((stage) => stage.id === selectedStageIdToRun.value)
+)
 const selectedGroupToRun = computed(() => selectedStageToRun.value?.groups.find(group => group.name === selectedGroupNameToRun.value))
 const attemptOptions = computed(() => Array.from({ length: selectedStageToRun.value?.attempts || 1 }, (_, index) => index + 1))
 const selectedContestants = computed(() => findGroupAttempt(matchStore.competitionProgress, selectedStageIdToRun.value,
@@ -457,6 +567,10 @@ const canStartMatch = computed(() => Boolean(selectedStageToRun.value && selecte
 const goToStep = (step) => {
   setupError.value = ''
   setupNotice.value = ''
+  if (currentStep.value === 3 && step === 2) {
+    const draft = stageDrafts.value.find((stage) => stage.id === selectedStageIdToRun.value)
+    selectStageForEditing(draft, selectedGroupNameToRun.value)
+  }
   currentStep.value = step
 }
 
@@ -503,21 +617,22 @@ onMounted(async () => {
 })
 
 onBeforeRouteLeave(async () => {
-  if (isEntering.value) return false
+  if (isEntering.value || isRetryingConnections.value) return false
   if (isConnecting.value) return cancelConnect()
   return !isCancelling.value
 })
 
-const loadStageDrafts = async (preferredStageId = '') => {
+const loadStageDrafts = async (preferredStageId = '', preferredGroupName) => {
   const stages = await store.fetchStages()
   stageDrafts.value = stages.map(stage => toStageDraft(stage, form.mode))
   const selected = stageDrafts.value.find(stage => stage.id === preferredStageId) || stageDrafts.value[0] || null
-  selectStageForEditing(selected)
+  selectStageForEditing(selected, preferredGroupName)
 }
 
-const selectStageForEditing = (stage) => {
+const selectStageForEditing = (stage, groupName) => {
   currentEditStage.value = stage || null
-  currentEditGroup.value = stage?.groups?.[0] || null
+  currentEditGroup.value =
+    stage?.groups.find(({ name }) => name === groupName) ?? stage?.groups[0] ?? null
 }
 
 // --- 导入功能逻辑 ---
@@ -651,24 +766,65 @@ const deleteCurrentGroup = () => {
 const saveStageDrafts = async () => {
   const inputs = new Map(stageDrafts.value.map(stage => [stage.id, toStageInput(stage)]))
   const storedFirstStageId = store.stages[0]?.id
-  if (canEditStageStructure.value) {
-    for (const stage of stageDrafts.value) await store.updateStage(stage.id, inputs.get(stage.id))
-  }
+  for (const [id, input] of inputs) await store.updateStage(id, input)
   await store.updateProjectDetails(form.projectName, form.mode, inputs.get(storedFirstStageId)?.groups)
-  if (canEditStageStructure.value) await store.reorderStages(stageDrafts.value.map(stage => stage.id))
+  await store.reorderStages([...inputs.keys()])
 }
 
-const handleStep2Next = async () => {
-  if (isSavingStages.value) return
+const saveSelectedRefereeCount = async () => {
+  if (!selectedRefereeCountChanged.value) return
+  const group = currentEditGroup.value
+  const stage = store.stages.find(({ id }) => id === currentEditStage.value.id)
+  const draft = toStageDraft(stage)
+  draft.groups.find(({ name }) => name === group.name).refCount = group.refCount
+  const updated = await store.updateStage(stage.id, toStageInput(draft))
+  Object.assign(
+    group,
+    updated.groups.find(({ name }) => name === group.name)
+  )
+}
+
+const saveRefereeCountFromEditor = async () => {
+  if (isSavingStages.value || !canEditRefereeCount.value) return
   setupError.value = ''
   isSavingStages.value = true
   try {
-    if (canEditStageStructure.value) await saveStageDrafts()
-    await loadStageDrafts(currentEditStage.value?.id)
-    await openRunSetup()
+    await saveSelectedRefereeCount()
+  } catch (error) {
+    console.error('Save group referee count failed:', error)
+    setupError.value = t('wiz_ref_count_save_failed')
+  } finally {
+    isSavingStages.value = false
+  }
+}
+
+const handleStep2Next = async () => {
+  if (isSavingStages.value || !canOpenSelectedGroup.value) return
+  const stageId = currentEditStage.value.id
+  const groupName = canEditStageStructure.value
+    ? currentEditGroup.value.name.trim()
+    : currentEditGroup.value.name
+  const sameRunGroup =
+    selectedStageIdToRun.value === stageId && selectedGroupNameToRun.value === groupName
+  const savingRefereeCount = !canEditStageStructure.value && selectedRefereeCountChanged.value
+  const context = { stageId, groupName }
+  if (sameRunGroup) {
+    context.attemptNumber = selectedAttemptToRun.value
+    context.contestantName = selectedContestantNameToRun.value
+  }
+  setupError.value = ''
+  isSavingStages.value = true
+  try {
+    if (canEditStageStructure.value) {
+      await saveStageDrafts()
+      await loadStageDrafts(stageId, groupName)
+    } else {
+      await saveSelectedRefereeCount()
+    }
+    await openRunSetup(context)
   } catch (error) {
     console.error('Save Stage configuration failed:', error)
-    setupError.value = t('msg_stage_save_fail')
+    setupError.value = t(savingRefereeCount ? 'wiz_ref_count_save_failed' : 'msg_stage_save_fail')
   } finally {
     isSavingStages.value = false
   }
@@ -702,14 +858,24 @@ const completeCurrentStage = async () => {
 // --- Step 3 Logic ---
 const openRunSetup = async (context, previousProgress) => {
   const progress = previousProgress || await matchStore.fetchProgress()
-  const target = context || getRunContext(progress, stageDrafts.value)
+  const suggested = getRunContext(progress, stageDrafts.value)
+  const target = context || suggested
   const stage = runnableStages.value.find(({ id }) => id === target?.stageId) || runnableStages.value[0]
   if (!stage) return
+  const group = stage.groups.find(({ name }) => name === target?.groupName) || stage.groups[0]
+  if (context && (stage.id !== context.stageId || group?.name !== context.groupName)) {
+    throw new Error('MATCH_RUN_GROUP_UNAVAILABLE')
+  }
+  const preferred =
+    stage.id === suggested?.stageId && group?.name === suggested?.groupName ? suggested : null
   selectedStageIdToRun.value = stage.id
-  selectedGroupNameToRun.value = target?.groupName || stage.groups[0]?.name || ''
-  selectedAttemptToRun.value = target?.attemptNumber || 1
+  selectedGroupNameToRun.value = group?.name ?? ''
+  selectedAttemptToRun.value = clampAttempt(
+    target?.attemptNumber ?? preferred?.attemptNumber,
+    stage.attempts
+  )
   refreshBindingSlots()
-  selectDefaultContestant(target?.contestantName)
+  selectDefaultContestant(target?.contestantName ?? preferred?.contestantName)
   currentStep.value = 3
   if (scannedDevices.value.length === 0) void startScan(false)
 }
@@ -733,18 +899,32 @@ const refreshRunSelection = () => {
 }
 
 const refreshBindingSlots = () => {
-  if (!selectedGroupToRun.value) return
-  const targetGroup = selectedGroupToRun.value
-  const count = targetGroup.refCount
-  if (targetGroup.referees && targetGroup.referees.length > 0) {
-    bindings.value = JSON.parse(JSON.stringify(targetGroup.referees))
-    if (bindings.value.length < count) {
-      for (let i = bindings.value.length; i < count; i++) bindings.value.push({ index: i + 1, name: `Referee ${i + 1}`, mode: 'SINGLE', primaryDeviceId: '', secondaryDeviceId: '' })
-    }
-    if (bindings.value.length > count) bindings.value = bindings.value.slice(0, count)
-  } else {
-    bindings.value = Array.from({ length: count }, (_, i) => ({ index: i + 1, name: `Referee ${i + 1}`, mode: 'SINGLE', primaryDeviceId: '', secondaryDeviceId: '' }))
-  }
+  const group = selectedGroupToRun.value
+  if (!group) return
+  const draft = groupBindingDrafts.get(groupBindingKey())
+  const effectiveGroupBindings = draft?.devicesEdited ? draft.referees : group.referees
+  if (effectiveGroupBindings.some(hasDeviceBinding)) previousGroupBindings = effectiveGroupBindings
+  const { refereeDefaults, refereeDefaultsPinned } = matchStore.competitionProgress
+  const fallback =
+    (refereeDefaultsPinned ? refereeDefaults : (previousGroupBindings ?? refereeDefaults)) ??
+    stageDrafts.value
+      .flatMap((stage) => stage.groups)
+      .find((candidate) => candidate.referees.some(hasDeviceBinding))?.referees ??
+    []
+  bindings.value = resolveGroupBindings(group, fallback, draft)
+}
+
+const groupBindingKey = () =>
+  JSON.stringify([selectedStageIdToRun.value, selectedGroupNameToRun.value])
+
+const rememberGroupBindings = (devicesEdited = false) => {
+  const key = groupBindingKey()
+  const referees = bindings.value.map((binding) => ({ ...binding }))
+  groupBindingDrafts.set(key, {
+    referees,
+    devicesEdited: devicesEdited || Boolean(groupBindingDrafts.get(key)?.devicesEdited)
+  })
+  if (devicesEdited && referees.some(hasDeviceBinding)) previousGroupBindings = referees
 }
 
 const startScan = async (isRefresh = true) => {
@@ -904,12 +1084,16 @@ const confirmPermanentRename = async () => {
   }
 }
 
-const onModeChange = (binding) => { if (binding.mode === 'SINGLE') binding.secondaryDeviceId = '' }
+const onModeChange = (binding) => {
+  if (binding.mode === 'SINGLE') binding.secondaryDeviceId = ''
+  rememberGroupBindings(true)
+}
 const finishSetup = async () => {
   if (!canStartMatch.value) return
   const targetStageId = selectedStageToRun.value.id
   const groupName = selectedGroupToRun.value.name
   const referees = bindings.value.map((binding) => ({ ...binding }))
+  const saveDeviceBindings = Boolean(groupBindingDrafts.get(groupBindingKey())?.devicesEdited)
   setupError.value = ''
   connectionCancelled = false
   isPreparing.value = true
@@ -925,7 +1109,7 @@ const finishSetup = async () => {
       selectDefaultContestant(contestantName)
     }
     if (connectionCancelled) return
-    await matchStore.startMatch({ groupName, contestantName, referees })
+    await matchStore.startMatch({ groupName, contestantName, referees, saveDeviceBindings })
     if (connectionCancelled) return
     if (checkAllConnected()) await enterScoring()
     else showForceEntry.value = true
@@ -942,8 +1126,24 @@ const finishSetup = async () => {
 
 const getRefStatus = (index, role) => { const r = matchStore.referees[index]; if (!r || !r.status) return 'waiting'; return r.status[role] }
 const checkAllConnected = () => { for (const b of bindings.value) { const status = matchStore.referees[b.index]?.status; if (!status) return false; if (b.primaryDeviceId && status.pri !== 'connected') return false; if (b.mode === 'DUAL' && b.secondaryDeviceId && status.sec !== 'connected') return false } return true }
+const retryFailedConnections = async () => {
+  if (connectionBusy.value) return
+  isRetryingConnections.value = true
+  setupError.value = ''
+  try {
+    await deviceStore.retryPlatformWorker()
+  } catch (error) {
+    console.error('Device retry failed:', error)
+    setupError.value = t('msg_worker_retry_failed')
+    return
+  } finally {
+    isRetryingConnections.value = false
+  }
+  if (checkAllConnected()) await enterScoring()
+}
+
 const cancelConnect = async () => {
-  if (isEntering.value || isCancelling.value) return false
+  if (connectionBusy.value) return false
   connectionCancelled = true
   isCancelling.value = true
   const result = await matchStore.stopMatch('pause')
@@ -958,7 +1158,7 @@ const cancelConnect = async () => {
 }
 
 const enterScoring = async () => {
-  if (connectionCancelled || isEntering.value) return
+  if (connectionCancelled || connectionBusy.value) return
   isEntering.value = true
   setupError.value = ''
   try {

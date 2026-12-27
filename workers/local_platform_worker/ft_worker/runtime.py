@@ -110,8 +110,12 @@ class WorkerRuntime:
 
   async def _connect_many_devices(self, params):
     connections = params.get("connections")
-    if not isinstance(connections, list) or len(connections) > 32:
+    retry = params.get("retry", False)
+    # Each of the 32 referee slots may use both a primary and a secondary counter.
+    if not isinstance(connections, list) or len(connections) > 64:
       raise ProtocolError("INVALID_PARAMS", "connections must be a bounded list")
+    if not isinstance(retry, bool):
+      raise ProtocolError("INVALID_PARAMS", "retry must be a boolean")
     normalized = []
     connection_ids = set()
     device_ids = set()
@@ -125,7 +129,7 @@ class WorkerRuntime:
       connection_ids.add(connection_id)
       device_ids.add(device_id)
       normalized.append({"connectionId": connection_id, "deviceId": device_id})
-    return await self._devices().connect_many(normalized)
+    return await self._devices().connect_many(normalized, retry=retry)
 
   async def _disconnect_device(self, params):
     return await self._devices().disconnect(self._required_id(params, "connectionId"))

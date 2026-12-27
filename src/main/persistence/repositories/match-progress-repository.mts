@@ -36,15 +36,49 @@ export class MatchProgressRepository {
   activate(
     context: MatchProgressContext,
     occurredAt: string,
-    referees?: CompetitionRefereeConfig[]
+    referees?: CompetitionRefereeConfig[],
+    saveDeviceBindings = true
   ): void {
     const database = this.connection.requireDatabase()
     database.exec('BEGIN IMMEDIATE')
     try {
       const session = this.requireSession(database, context)
       this.activateSession(database, session, occurredAt, 'start')
-      if (referees)
-        saveGroupReferees(database, context.sourceKey, context.stageId, context.groupName, referees)
+      if (referees) {
+        saveGroupReferees(
+          database,
+          context.sourceKey,
+          context.stageId,
+          context.groupName,
+          referees,
+          saveDeviceBindings
+        )
+        const refereesJson = JSON.stringify(referees)
+        if (
+          referees.some(
+            ({ primaryDeviceId, secondaryDeviceId }) => primaryDeviceId || secondaryDeviceId
+          )
+        ) {
+          database
+            .prepare(
+              `
+            INSERT INTO competition_referee_defaults (competition_id, referees_json) VALUES (?, ?)
+            ON CONFLICT(competition_id) DO UPDATE SET referees_json = excluded.referees_json
+            WHERE source_stage_id IS NULL OR (source_stage_id = ? AND source_group_name = ?)
+          `
+            )
+            .run(context.sourceKey, refereesJson, context.stageId, context.groupName)
+        } else if (saveDeviceBindings) {
+          database
+            .prepare(
+              `
+            UPDATE competition_referee_defaults SET referees_json = ?
+            WHERE competition_id = ? AND source_stage_id = ? AND source_group_name = ?
+          `
+            )
+            .run(refereesJson, context.sourceKey, context.stageId, context.groupName)
+        }
+      }
       database.exec('COMMIT')
     } catch (error) {
       database.exec('ROLLBACK')
@@ -56,7 +90,8 @@ export class MatchProgressRepository {
     current: MatchProgressContext,
     next: MatchProgressContext,
     disposition: Exclude<AttemptExit, 'invalidate'>,
-    occurredAt: string
+    occurredAt: string,
+    nextReferees?: CompetitionRefereeConfig[]
   ): void {
     const database = this.connection.requireDatabase()
     database.exec('BEGIN IMMEDIATE')
@@ -66,11 +101,44 @@ export class MatchProgressRepository {
       if (
         currentSession.competition_id !== nextSession.competition_id ||
         currentSession.stage_id !== nextSession.stage_id ||
-        current.groupName !== next.groupName ||
         current.attemptNumber !== next.attemptNumber ||
         currentSession.match_session_id === nextSession.match_session_id
       ) {
         throw new Error('MATCH_CONTEXT_TRANSITION_INVALID')
+      }
+      if (current.groupName !== next.groupName) {
+        if (
+          !nextReferees ||
+          disposition !== 'complete' ||
+          !['pending', 'active'].includes(nextSession.match_status)
+        ) {
+          throw new Error('MATCH_CONTEXT_TRANSITION_INVALID')
+        }
+        const unfinished = database
+          .prepare(
+            `
+          SELECT 1 FROM match_sessions m
+          JOIN contestants p ON p.id = m.contestant_id
+          JOIN competition_groups g ON g.id = p.group_id
+          WHERE g.stage_id = ? AND g.name = ? AND m.attempt_number = ?
+            AND m.id <> ? AND m.status IN ('pending','active') LIMIT 1
+        `
+          )
+          .get(
+            current.stageId,
+            current.groupName,
+            current.attemptNumber,
+            currentSession.match_session_id
+          )
+        if (unfinished) throw new Error('MATCH_GROUP_INCOMPLETE')
+        saveGroupReferees(
+          database,
+          next.sourceKey,
+          next.stageId,
+          next.groupName,
+          nextReferees,
+          false
+        )
       }
       this.finishSession(database, currentSession, disposition, occurredAt)
       this.activateSession(database, nextSession, occurredAt, 'context_switch')
@@ -94,8 +162,8 @@ export class MatchProgressRepository {
   }
 
   getProgress(sourceKey: string): CompetitionProgress {
-    const rows = this.connection
-      .requireDatabase()
+    const database = this.connection.requireDatabase()
+    const rows = database
       .prepare(
         `
       SELECT s.id AS stageId, g.name AS groupName, m.attempt_number AS attemptNumber,
@@ -133,7 +201,19 @@ export class MatchProgressRepository {
       group.contestants.push({ name, status, hasScore: Boolean(hasScore) })
       if (isLast) lastContext = { stageId, groupName, attemptNumber, contestantName: name }
     }
-    return { lastContext, attempts }
+    const defaults = database
+      .prepare(
+        'SELECT referees_json, source_stage_id FROM competition_referee_defaults WHERE competition_id = ?'
+      )
+      .get(sourceKey) as { referees_json: string; source_stage_id: string | null } | undefined
+    return {
+      lastContext,
+      attempts,
+      ...(defaults
+        ? { refereeDefaults: JSON.parse(defaults.referees_json) as CompetitionRefereeConfig[] }
+        : {}),
+      ...(defaults?.source_stage_id ? { refereeDefaultsPinned: true as const } : {})
+    }
   }
 
   readScores(

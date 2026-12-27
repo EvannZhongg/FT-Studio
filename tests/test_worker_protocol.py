@@ -40,8 +40,9 @@ class FakeDeviceService:
   async def connect(self, connection_id, device_id):
     return {"connectionId": connection_id, "deviceId": device_id}
 
-  async def connect_many(self, connections):
+  async def connect_many(self, connections, *, retry=False):
     self.last_connections = connections
+    self.last_retry = retry
     return {"connections": [{**value, "status": "connected"} for value in connections]}
 
   async def reset_all(self):
@@ -123,6 +124,16 @@ class WorkerProtocolTests(unittest.TestCase):
     self.assertEqual(response["result"], {"stopping": True})
     self.assertTrue(self.runtime.should_stop)
 
+  def test_connect_many_supports_32_dual_referees_and_rejects_larger_batches(self):
+    self.runtime.device_service = FakeDeviceService()
+    connections = [
+      {"connectionId": f"judge-{i}", "deviceId": f"device-{i}"} for i in range(65)
+    ]
+    result = self.dispatch(method="device.connectMany", params={"connections": connections[:64]})
+    self.assertEqual(len(result["result"]["connections"]), 64)
+    invalid = self.dispatch(method="device.connectMany", params={"connections": connections})
+    self.assertEqual(invalid["error"]["code"], "INVALID_PARAMS")
+
   def test_device_handlers_validate_and_forward_requests(self):
     devices = FakeDeviceService()
     self.runtime.device_service = devices
@@ -144,6 +155,9 @@ class WorkerProtocolTests(unittest.TestCase):
     })
     self.assertEqual(connected["result"]["connections"][0]["status"], "connected")
     self.assertEqual(devices.last_connections[0]["deviceId"], "device-1")
+    self.assertFalse(devices.last_retry)
+    self.dispatch(method="device.connectMany", params={"connections": [], "retry": True})
+    self.assertTrue(devices.last_retry)
 
     duplicate = self.dispatch(method="device.connectMany", params={
       "connections": [

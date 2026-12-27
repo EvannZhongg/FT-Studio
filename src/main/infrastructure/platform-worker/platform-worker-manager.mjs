@@ -80,7 +80,7 @@ export class PlatformWorkerManager {
     this.#restartTimer = this.#schedule(async () => {
       this.#restartTimer = null
       try {
-        await this.#createAndStart()
+        await this.#ensureStarted()
       } catch (error) {
         this.#log('error', `Platform Worker restart failed: ${errorMessage(error)}`)
         this.scheduleRestart()
@@ -109,9 +109,9 @@ export class PlatformWorkerManager {
   }
 
   async #retryNow() {
-    if (this.#ready) {
+    if (this.#ready && !this.#startPromise) {
       try {
-        if (this.#isSessionActive()) await this.#reconnectSession()
+        if (this.#isSessionActive()) await this.#reconnectSession('manual_retry')
         return { status: 'already_ready' }
       } catch (error) {
         this.#log('error', `Platform Worker device retry failed: ${errorMessage(error)}`)
@@ -119,7 +119,7 @@ export class PlatformWorkerManager {
       }
     }
     try {
-      const hello = await this.#ensureStarted()
+      const hello = await this.#ensureStarted('manual_retry')
       return { status: 'ready', hello }
     } catch (error) {
       this.#log('error', `Platform Worker manual retry failed: ${errorMessage(error)}`)
@@ -128,17 +128,17 @@ export class PlatformWorkerManager {
     }
   }
 
-  #ensureStarted() {
-    if (this.#ready) return Promise.resolve(this.#lastHello)
+  #ensureStarted(reason = 'worker_restart') {
     if (this.#startPromise) return this.#startPromise
-    const pending = this.#createAndStart().finally(() => {
+    if (this.#ready) return Promise.resolve(this.#lastHello)
+    const pending = this.#createAndStart(reason).finally(() => {
       if (this.#startPromise === pending) this.#startPromise = null
     })
     this.#startPromise = pending
     return pending
   }
 
-  async #createAndStart() {
+  async #createAndStart(reason) {
     const worker = this.#createClient()
     this.#worker = worker
     worker.on('stderr', (chunk) => {
@@ -148,14 +148,16 @@ export class PlatformWorkerManager {
     worker.on('protocolError', (error) => {
       this.#log('error', `Platform Worker protocol error: ${error.code}`)
     })
-    worker.on('event', (message) => this.#onEvent(message))
+    worker.on('event', (message) => {
+      if (this.#worker === worker) this.#onEvent(message)
+    })
     worker.on('exit', ({ code, signal }) => {
       this.#log('warn', `Platform Worker exited (code=${code}, signal=${signal})`)
       if (this.#worker !== worker) return
       this.#worker = null
       this.#ready = false
       this.#lastHello = null
-      if (!this.#stopping) this.#onUnavailable()
+      if (!this.#stopping) this.#onUnavailable({ code, signal })
       this.scheduleRestart()
     })
 
@@ -163,9 +165,15 @@ export class PlatformWorkerManager {
       await worker.start()
       const hello = await worker.request('system.hello')
       this.#log('info', `Platform Worker ready: ${JSON.stringify(hello)}`)
-      if (this.#isSessionActive()) await this.#reconnectSession()
       this.#ready = true
       this.#lastHello = hello
+      if (this.#isSessionActive()) {
+        try {
+          await this.#reconnectSession(reason)
+        } catch (error) {
+          this.#log('error', `Platform Worker session reconnect failed: ${errorMessage(error)}`)
+        }
+      }
       return hello
     } catch (error) {
       this.#ready = false

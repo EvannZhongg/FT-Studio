@@ -38,6 +38,18 @@ export function findFirstStage(
   return row || null
 }
 
+export function findCompetitionStage(
+  database: DatabaseSync,
+  competitionId: string,
+  stageId?: string
+): { id: string } | null {
+  if (stageId === undefined) return findFirstStage(database, competitionId)
+  const row = database
+    .prepare('SELECT id FROM stages WHERE competition_id = ? AND id = ?')
+    .get(competitionId, stageId) as { id: string } | undefined
+  return row ?? null
+}
+
 export function resolveContestant(
   database: DatabaseSync,
   sourceKey: string,

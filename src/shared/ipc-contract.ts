@@ -56,6 +56,7 @@ export const IPC_CHANNELS = {
     enter: 'match:enter',
     getStatus: 'match:get-status',
     transitionContext: 'match:transition-context',
+    advanceGroup: 'match:advance-group',
     beginPlayback: 'match:begin-playback',
     syncPlayback: 'match:sync-playback',
     mediaError: 'match:media-error',
@@ -213,12 +214,18 @@ export interface MatchRefereeBinding {
   secondaryDeviceId: string | null
 }
 
-export interface MatchStartInput {
+export interface MatchStartInput extends MatchAdvanceGroupInput {
   sourceKey: string
   stageId: string
+  attemptNumber: number
+  saveDeviceBindings?: boolean
+}
+
+export type MatchResetTrigger = 'button' | 'shortcut' | 'overlay'
+
+export interface MatchAdvanceGroupInput {
   groupName: string
   contestantName: string
-  attemptNumber: number
   referees: MatchRefereeBinding[]
 }
 
@@ -347,6 +354,9 @@ export interface FtEngineApi {
     getStatus: () => Promise<MatchStatusUpdate>
     enter: () => Promise<MatchStatusUpdate>
     transitionContext: (input: ContextTransitionInput) => Promise<ContextTransitionResult>
+    advanceGroup: (
+      input: MatchAdvanceGroupInput
+    ) => Promise<{ groupName: string; contestantName: string }>
     beginPlayback: (bindingVersionId: string) => Promise<{
       playback_session_id: string
       binding_version_id: string
@@ -359,7 +369,7 @@ export interface FtEngineApi {
       code: string
     }) => Promise<MatchStatusUpdate['media']>
     getProgress: (sourceKey: string) => Promise<CompetitionProgress>
-    reset: () => Promise<unknown>
+    reset: (trigger?: MatchResetTrigger) => Promise<unknown>
     stop: (action: AttemptExit) => Promise<MatchStopResult>
     onRefereeUpdated: (callback: (update: MatchRefereeUpdate) => void) => Unsubscribe
     onContextUpdated: (
@@ -385,7 +395,7 @@ export interface FtEngineApi {
     ) => Promise<ReplayResult | null>
   }
   reports: {
-    get: (sourceKey: string) => Promise<ReportResult | null>
+    get: (sourceKey: string, stageId?: string) => Promise<ReportResult | null>
   }
   projects: {
     create: (name: string, mode: CompetitionMode) => Promise<CompetitionConfig>

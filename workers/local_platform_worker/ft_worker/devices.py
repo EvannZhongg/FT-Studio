@@ -28,6 +28,7 @@ CHARACTERISTIC_UUID = "025018d0-6951-4a81-de4f-453d8dae9128"
 ACTIVATION_UUID = "035018d0-6951-4a81-de4f-453d8dae9128"
 DEVICE_NAME_UUID = "00002a00-0000-1000-8000-00805f9b34fb"
 DEVICE_NAME_PREFIX = "Counter-"
+BLE_CONNECT_TIMEOUT_SECONDS = 30.0
 
 
 class DeviceError(Exception):
@@ -73,57 +74,104 @@ def _identify_serial(adapter, port_path: str, timeout: float = 0.5):
     ser.close()
 
 
-class BleSession:
-  def __init__(self, connection_id, device_id, device, adapter, emit):
+class _DeviceSession:
+  def __init__(self, connection_id, device_id, adapter, emit):
     self.connection_id = connection_id
     self.device_id = device_id
-    self.device = device
     self.adapter = adapter
     self.emit = emit
-    self.client = None
     self.intentional_disconnect = False
     self.reconnect_task = None
-    self.heartbeat_task = None
     self.loop = asyncio.get_running_loop()
-    self.connect_lock = asyncio.Lock()
 
   async def connect(self):
     self.intentional_disconnect = False
     await self._connect_once()
 
+  async def _emit_status(self, status):
+    await self.emit("device.status", {
+      "connectionId": self.connection_id,
+      "deviceId": self.device_id,
+      "status": status,
+    })
+
+  async def _emit_counter(self, event):
+    if self.intentional_disconnect:
+      return
+    await self.emit("device.counter", {
+      "connectionId": self.connection_id,
+      "deviceId": self.device_id,
+      "transport": self.transport,
+      "currentTotal": event.current_total,
+      "eventType": event.event_type,
+      "totalPlus": event.total_plus,
+      "totalMinus": event.total_minus,
+      "deviceTimestampMs": event.timestamp_ms,
+    }, _event_id(self.device_id, event))
+
+  def _start_reconnect(self):
+    if not self.intentional_disconnect and (self.reconnect_task is None or self.reconnect_task.done()):
+      self.reconnect_task = asyncio.create_task(self._reconnect())
+
+  async def _reconnect(self):
+    while not self.intentional_disconnect:
+      await self._emit_status("error")
+      await asyncio.sleep(3.0)
+      try:
+        await self._connect_once()
+        return
+      except self.reconnect_error:
+        continue
+
+
+class BleSession(_DeviceSession):
+  transport = "BLE"
+  reconnect_error = DeviceError
+
+  def __init__(self, connection_id, device_id, device, adapter, emit):
+    super().__init__(connection_id, device_id, adapter, emit)
+    self.device = device
+    self.client = None
+    self.heartbeat_task = None
+    self.connect_lock = asyncio.Lock()
+
+  @property
+  def connected(self):
+    return bool(self.client and self.client.is_connected)
+
   async def _connect_once(self):
     async with self.connect_lock:
       if self.heartbeat_task and not self.heartbeat_task.done():
         self.heartbeat_task.cancel()
-      await self.emit("device.status", {
-        "connectionId": self.connection_id,
-        "deviceId": self.device_id,
-        "status": "connecting",
-      })
+      await self._emit_status("connecting")
       device = self.device or await self.adapter.find_ble(self.device_id, 4.0)
       if device is None:
         raise DeviceError("BLE_DEVICE_NOT_FOUND", "BLE device was not found")
       self.device = device
-      client = self.adapter.create_ble_client(device, self._on_disconnected)
+      client = self.adapter.create_ble_client(
+        device, self._on_disconnected, timeout=BLE_CONNECT_TIMEOUT_SECONDS
+      )
       try:
-        await asyncio.wait_for(client.connect(), timeout=10.0)
-        await client.start_notify(CHARACTERISTIC_UUID, self._on_notification)
-      except Exception as error:
+        await asyncio.wait_for(client.connect(), timeout=BLE_CONNECT_TIMEOUT_SECONDS)
+        await client.start_notify(
+          CHARACTERISTIC_UUID, lambda _sender, data: self._on_notification(client, data)
+        )
+      except (Exception, asyncio.CancelledError) as error:
         try:
           await client.disconnect()
         except Exception:
           pass
+        if isinstance(error, asyncio.CancelledError):
+          raise
         raise DeviceError(self.adapter.map_ble_error(error), "BLE connection failed") from error
       self.client = client
-      await self.emit("device.status", {
-        "connectionId": self.connection_id,
-        "deviceId": self.device_id,
-        "status": "connected",
-      })
+      await self._emit_status("connected")
       if self.adapter.use_ble_heartbeat:
         self.heartbeat_task = asyncio.create_task(self._heartbeat())
 
-  def _on_notification(self, _sender, data):
+  def _on_notification(self, client, data):
+    if client is not self.client or self.intentional_disconnect:
+      return
     try:
       event = parse_notification_data(bytes(data))
     except ValueError:
@@ -132,40 +180,10 @@ class BleSession:
       lambda: asyncio.create_task(self._emit_counter(event))
     )
 
-  async def _emit_counter(self, event):
-    await self.emit("device.counter", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "transport": "BLE",
-      "currentTotal": event.current_total,
-      "eventType": event.event_type,
-      "totalPlus": event.total_plus,
-      "totalMinus": event.total_minus,
-      "deviceTimestampMs": event.timestamp_ms,
-    }, _event_id(self.device_id, event))
-
-  def _on_disconnected(self, _client):
-    if self.intentional_disconnect:
+  def _on_disconnected(self, client):
+    if self.intentional_disconnect or client is not self.client:
       return
     self.loop.call_soon_threadsafe(self._start_reconnect)
-
-  def _start_reconnect(self):
-    if self.reconnect_task is None or self.reconnect_task.done():
-      self.reconnect_task = asyncio.create_task(self._reconnect())
-
-  async def _reconnect(self):
-    await self.emit("device.status", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "status": "error",
-    })
-    while not self.intentional_disconnect:
-      await asyncio.sleep(3.0)
-      try:
-        await self._connect_once()
-        return
-      except DeviceError:
-        continue
 
   async def _heartbeat(self):
     failures = 0
@@ -184,7 +202,7 @@ class BleSession:
       return
 
   async def reset(self):
-    if not self.client or not self.client.is_connected:
+    if not self.connected:
       raise DeviceError("BLE_DEVICE_NOT_FOUND", "BLE device is disconnected")
     try:
       await self.client.write_gatt_char(CHARACTERISTIC_UUID, b"\x01", response=True)
@@ -192,7 +210,7 @@ class BleSession:
       raise DeviceError(self.adapter.map_ble_error(error), "BLE reset failed") from error
 
   async def rename(self, name: str):
-    if not self.client or not self.client.is_connected:
+    if not self.connected:
       raise DeviceError("BLE_DEVICE_NOT_FOUND", "BLE device is disconnected")
     try:
       await self.client.write_gatt_char(
@@ -218,39 +236,28 @@ class BleSession:
       except Exception:
         pass
       self.client = None
-    await self.emit("device.status", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "status": "disconnected",
-    })
+    await self._emit_status("disconnected")
 
 
-class SerialSession:
+class SerialSession(_DeviceSession):
+  transport = "USB"
+  reconnect_error = Exception
+
   def __init__(self, connection_id, device_id, port_path, adapter, resolve_path, emit):
-    self.connection_id = connection_id
-    self.device_id = device_id
+    super().__init__(connection_id, device_id, adapter, emit)
     self.port_path = port_path
-    self.adapter = adapter
     self.resolve_path = resolve_path
-    self.emit = emit
     self.serial = None
     self.reader_thread = None
     self.stop_event = threading.Event()
     self.io_lock = threading.Lock()
-    self.intentional_disconnect = False
-    self.reconnect_task = None
-    self.loop = asyncio.get_running_loop()
 
-  async def connect(self):
-    self.intentional_disconnect = False
-    await self._connect_once()
+  @property
+  def connected(self):
+    return bool(self.serial and self.reader_thread and self.reader_thread.is_alive())
 
   async def _connect_once(self):
-    await self.emit("device.status", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "status": "connecting",
-    })
+    await self._emit_status("connecting")
     latest_path = await self.resolve_path(self.device_id)
     if latest_path:
       self.port_path = latest_path
@@ -262,11 +269,7 @@ class SerialSession:
       daemon=True,
     )
     self.reader_thread.start()
-    await self.emit("device.status", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "status": "connected",
-    })
+    await self._emit_status("connected")
 
   def _open_sync(self):
     try:
@@ -312,36 +315,9 @@ class SerialSession:
       if not self.intentional_disconnect:
         self.loop.call_soon_threadsafe(self._start_reconnect)
 
-  async def _emit_counter(self, event):
-    await self.emit("device.counter", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "transport": "USB",
-      "currentTotal": event.current_total,
-      "eventType": event.event_type,
-      "totalPlus": event.total_plus,
-      "totalMinus": event.total_minus,
-      "deviceTimestampMs": event.timestamp_ms,
-    }, _event_id(self.device_id, event))
-
-  def _start_reconnect(self):
-    if self.reconnect_task is None or self.reconnect_task.done():
-      self.reconnect_task = asyncio.create_task(self._reconnect())
-
   async def _reconnect(self):
     await asyncio.to_thread(self._close_sync)
-    await self.emit("device.status", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "status": "error",
-    })
-    while not self.intentional_disconnect:
-      await asyncio.sleep(3.0)
-      try:
-        await self._connect_once()
-        return
-      except Exception:
-        continue
+    await super()._reconnect()
 
   def _send_command_sync(self, command: int, payload: bytes = b"", expect_response=False):
     if not self.serial:
@@ -387,11 +363,7 @@ class SerialSession:
     self.reader_thread = None
     if thread and thread.is_alive():
       await asyncio.to_thread(thread.join, 0.5)
-    await self.emit("device.status", {
-      "connectionId": self.connection_id,
-      "deviceId": self.device_id,
-      "status": "disconnected",
-    })
+    await self._emit_status("disconnected")
 
   def _close_sync(self):
     serial_handle = self.serial
@@ -500,10 +472,17 @@ class DeviceService:
       await session.disconnect()
     return {"connectionId": connection_id}
 
-  async def connect_many(self, connections):
+  async def connect_many(self, connections, *, retry=False):
     async def connect_one(value):
+      connection_id = value["connectionId"]
+      device_id = value["deviceId"]
       try:
-        result = await self.connect(value["connectionId"], value["deviceId"])
+        existing = self.sessions.get(connection_id)
+        if retry and existing and existing.device_id == device_id:
+          if existing.connected:
+            return {**value, "status": "connected"}
+          await self.disconnect(connection_id)
+        result = await self.connect(connection_id, device_id)
         return {**result, "status": "connected"}
       except DeviceError as error:
         return {

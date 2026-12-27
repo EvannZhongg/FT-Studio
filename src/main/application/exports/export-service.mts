@@ -53,7 +53,7 @@ export interface ExportArtifact {
 }
 
 export interface ExportRepository {
-  getSnapshot(sourceKey: string): CompetitionExportSnapshot | null
+  getSnapshot(sourceKey: string, stageId?: string): CompetitionExportSnapshot | null
 }
 
 export interface ExportFileWriter {
@@ -81,7 +81,7 @@ export class ExportService {
 
   buildDetails(request: unknown): ExportArtifact {
     const normalized = normalizeDetailRequest(request)
-    const snapshot = this.requireSnapshot(normalized.scope.sourceKey)
+    const snapshot = this.requireSnapshot(normalized.scope.sourceKey, normalized.scope.stageId)
     const groups = selectGroups(snapshot, normalized.scope)
     const files: Record<string, Uint8Array> = {}
     const usedGroups = new Set<string>()
@@ -149,7 +149,7 @@ export class ExportService {
 
   buildReport(request: unknown): ExportArtifact {
     const normalized = normalizeReportRequest(request)
-    const snapshot = this.requireSnapshot(normalized.sourceKey)
+    const snapshot = this.requireSnapshot(normalized.sourceKey, normalized.stageId)
     const matches = snapshot.groups.filter((group) => group.name === normalized.groupName)
     if (matches.length !== 1) throw new ExportServiceError('EXPORT_SCOPE_NOT_FOUND')
     const csv = buildReportCsv(matches[0], normalized)
@@ -171,8 +171,8 @@ export class ExportService {
     }
   }
 
-  private requireSnapshot(sourceKey: string): CompetitionExportSnapshot {
-    const snapshot = this.repository.getSnapshot(sourceKey)
+  private requireSnapshot(sourceKey: string, stageId?: string): CompetitionExportSnapshot {
+    const snapshot = this.repository.getSnapshot(sourceKey, stageId)
     if (!snapshot) throw new ExportServiceError('EXPORT_COMPETITION_NOT_FOUND')
     return snapshot
   }
@@ -477,6 +477,7 @@ function normalizeReportRequest(value: unknown): ReportExportRequest {
   }
   return {
     sourceKey: boundedText(value.sourceKey, 256),
+    stageId: value.stageId === undefined ? undefined : boundedText(value.stageId, 256),
     groupName: boundedText(value.groupName, 128),
     view: value.view,
     scaleRatio: value.scaleRatio,
@@ -487,6 +488,7 @@ function normalizeReportRequest(value: unknown): ReportExportRequest {
 function normalizeScope(value: Record<string, unknown>): ExportScope {
   return {
     sourceKey: boundedText(value.sourceKey, 256),
+    stageId: value.stageId === undefined ? undefined : boundedText(value.stageId, 256),
     groupNames: optionalTextArray(value.groupNames, 64, 128),
     contestantNames: optionalTextArray(value.contestantNames, 2000, 128),
     refereeIndexes: optionalIndexArray(value.refereeIndexes)

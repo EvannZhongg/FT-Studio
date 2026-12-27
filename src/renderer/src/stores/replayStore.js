@@ -2,10 +2,19 @@ import { defineStore } from 'pinia'
 
 export const useReplayStore = defineStore('replay', {
   actions: {
-    async fetchReportData(competitionId) {
+    async fetchReportStages(competitionId) {
+      try {
+        return await window.ftEngine.stages.list(competitionId)
+      } catch (error) {
+        console.error('Fetch report stages failed', error)
+        return null
+      }
+    },
+
+    async fetchReportData(competitionId, stageId) {
       try {
         if (!window.ftEngine?.reports) throw new Error('LOCAL_REPORTS_UNAVAILABLE')
-        return await window.ftEngine.reports.get(competitionId)
+        return await window.ftEngine.reports.get(competitionId, stageId)
       } catch (error) {
         console.error('Fetch report failed', error)
         return null
@@ -22,12 +31,13 @@ export const useReplayStore = defineStore('replay', {
       }
     },
 
-    async exportScoreDetails(sourceKey, groupName, players, options) {
+    async exportScoreDetails(sourceKey, stageId, groupName, players, options) {
       try {
         if (!window.ftEngine?.exports) throw new Error('LOCAL_EXPORTS_UNAVAILABLE')
         return await window.ftEngine.exports.saveDetails({
           scope: {
             sourceKey,
+            stageId,
             groupNames: [groupName],
             contestantNames: players
           },
@@ -41,11 +51,12 @@ export const useReplayStore = defineStore('replay', {
       }
     },
 
-    async exportReport(sourceKey, groupName, options) {
+    async exportReport(sourceKey, stageId, groupName, options) {
       try {
         if (!window.ftEngine?.exports) throw new Error('LOCAL_EXPORTS_UNAVAILABLE')
         return await window.ftEngine.exports.saveReport({
           sourceKey,
+          stageId,
           groupName,
           view: options.view,
           scaleRatio: options.scaleRatio,

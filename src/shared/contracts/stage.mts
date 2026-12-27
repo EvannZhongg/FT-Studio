@@ -1,4 +1,4 @@
-import type { CompetitionGroupConfig } from './competition.mts'
+import type { CompetitionGroupConfig, CompetitionRefereeConfig } from './competition.mts'
 
 export type CompetitionStatus = 'draft' | 'active' | 'completed' | 'archived'
 export type StageStatus = 'draft' | 'active' | 'completed'
@@ -29,6 +29,8 @@ export interface GroupAttempt {
 export interface CompetitionProgress {
   lastContext: AttemptContext | null
   attempts: GroupAttempt[]
+  refereeDefaults?: CompetitionRefereeConfig[]
+  refereeDefaultsPinned?: true
 }
 
 export interface CompetitionStageConfig {

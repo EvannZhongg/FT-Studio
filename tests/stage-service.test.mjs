@@ -167,6 +167,82 @@ test('configures multiple stages, attempts and stable ordering', () => {
   }
 })
 
+test('changes the referee count of an unplayed group during an active stage', () => {
+  const { database, competition, stages } = createFixture()
+  try {
+    const stageId = stages.list(competition.id)[0].id
+    const target = {
+      ...group,
+      name: 'Next',
+      refCount: 2,
+      players: ['Casey'],
+      referees: [
+        group.referees[0],
+        {
+          ...group.referees[0],
+          index: 2,
+          name: 'Judge B',
+          primaryDeviceId: 'device-second'
+        }
+      ]
+    }
+    const input = { name: 'Main', attempts: 1, groups: [group, target] }
+    stages.update(stageId, input)
+    database.activateMatchSession(
+      {
+        sourceKey: competition.id,
+        stageId,
+        groupName: 'Open',
+        contestantName: 'Alice',
+        attemptNumber: 1
+      },
+      '2026-12-27T10:00:00.000Z'
+    )
+    const progressBefore = database.getCompetitionProgress(competition.id)
+    const reduced = stages.update(stageId, {
+      ...input,
+      groups: [group, { ...target, refCount: 1, referees: target.referees.slice(0, 1) }]
+    })
+    assert.deepEqual(
+      reduced.groups.map(({ refCount, referees }) => [refCount, referees.length]),
+      [
+        [1, 1],
+        [1, 1]
+      ]
+    )
+
+    const increased = stages.update(stageId, {
+      ...input,
+      groups: [group, { ...reduced.groups[1], refCount: 3 }]
+    })
+    assert.deepEqual(
+      increased.groups.map(({ refCount }) => refCount),
+      [1, 3]
+    )
+    assert.deepEqual(increased.groups[1].referees, target.referees)
+    assert.deepEqual(database.getCompetitionProgress(competition.id), progressBefore)
+
+    assert.throws(
+      () =>
+        stages.update(stageId, {
+          ...input,
+          groups: [{ ...group, refCount: 2 }, increased.groups[1]]
+        }),
+      /STAGE_GROUP_REFEREE_COUNT_LOCKED/
+    )
+    assert.throws(
+      () =>
+        stages.update(stageId, {
+          ...input,
+          groups: [group, { ...increased.groups[1], players: ['Someone else'] }]
+        }),
+      /STAGE_STRUCTURE_LOCKED/
+    )
+  } finally {
+    database.close()
+  }
+})
+
 test('enforces stage and competition lifecycle transitions', () => {
   const { database, competition, stages } = createFixture()
   try {

@@ -55,7 +55,7 @@ test('owns match device connections and worker control commands', async () => {
     calls.map(({ method, timeoutMs }) => ({ method, timeoutMs })),
     [
       { method: 'device.disconnectAll', timeoutMs: undefined },
-      { method: 'device.connectMany', timeoutMs: 30000 },
+      { method: 'device.connectMany', timeoutMs: 60_000 },
       { method: 'device.resetAll', timeoutMs: 10000 }
     ]
   )

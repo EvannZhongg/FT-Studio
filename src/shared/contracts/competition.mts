@@ -15,6 +15,7 @@ export interface CompetitionGroupConfig {
   refCount: number
   players: string[]
   referees: CompetitionRefereeConfig[]
+  refereeBindingsCleared?: true
 }
 
 export interface CompetitionConfig {

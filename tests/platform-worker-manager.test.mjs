@@ -183,6 +183,27 @@ test('coalesces manual retries and cancels a pending automatic restart', async (
   assert.equal(fixture.workers.length, 2)
 })
 
+test('manual retry joins an automatic restart that is already starting', async () => {
+  const { promise, resolve } = Promise.withResolvers()
+  const fixture = createFixture({
+    active: true,
+    configureWorker: (worker, index) => {
+      if (index === 1) worker.start = () => promise
+    }
+  })
+  await fixture.manager.start()
+  const original = fixture.workers[0]
+  original.emit('exit', { code: 1, signal: null })
+  const restart = fixture.timers[0].callback()
+  const retry = fixture.manager.retry()
+  resolve()
+  await Promise.all([restart, retry])
+  assert.equal(fixture.workers.length, 2)
+  assert.equal(fixture.reconnected(), 2)
+  original.emit('event', { event: 'device.counter' })
+  assert.deepEqual(fixture.events, [])
+})
+
 test('starts a fresh automatic budget when manual recovery fails', async () => {
   const fixture = createFixture({
     configureWorker: (worker) => {

@@ -1,7 +1,12 @@
 import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { DATABASE_APPLICATION_ID, LATEST_SCHEMA_VERSION, SCHEMA_SQL } from './schema.mts'
+import {
+  DATABASE_APPLICATION_ID,
+  LATEST_SCHEMA_VERSION,
+  REFEREE_BINDING_SCHEMA_SQL,
+  SCHEMA_SQL
+} from './schema.mts'
 
 export class SqliteConnection {
   readonly databasePath: string
@@ -45,6 +50,7 @@ export class SqliteConnection {
         'PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;'
       )
       if (initialize) database.exec(SCHEMA_SQL)
+      database.exec(REFEREE_BINDING_SCHEMA_SQL)
     } catch (error) {
       database.close()
       this.database = null

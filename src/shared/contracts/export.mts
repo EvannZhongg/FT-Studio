@@ -3,6 +3,7 @@ export type ReportExportView = 'RAW' | 'SCALED'
 
 export interface ExportScope {
   sourceKey: string
+  stageId?: string
   groupNames?: string[]
   contestantNames?: string[]
   refereeIndexes?: number[]
@@ -17,6 +18,7 @@ export interface DetailExportRequest {
 
 export interface ReportExportRequest {
   sourceKey: string
+  stageId?: string
   groupName: string
   view: ReportExportView
   scaleRatio: number

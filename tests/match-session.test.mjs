@@ -21,6 +21,7 @@ function createFixture() {
   const contexts = []
   const events = []
   const errors = []
+  const diagnostics = []
   const mediaBindings = []
   const bindings = new Map()
   const progress = []
@@ -82,6 +83,7 @@ function createFixture() {
     emitContextUpdate: (context) => contexts.push(context),
     emitStatusUpdate: (status) => statuses.push(status),
     onError: (code, error) => errors.push({ code, error }),
+    logDiagnostic: (level, event, details) => diagnostics.push({ level, event, details }),
     now: () => new Date('2026-07-18T12:00:00.000Z'),
     monotonicNow: () => monotonicMs
   })
@@ -93,6 +95,7 @@ function createFixture() {
     contexts,
     events,
     errors,
+    diagnostics,
     mediaBindings,
     progress,
     advance: (milliseconds) => {
@@ -149,6 +152,13 @@ function counterEvent(overrides = {}) {
 
 test('connects bindings and publishes explicit session state', async () => {
   const fixture = createFixture()
+  fixture.setWorkerImplementation((method, params) => {
+    const result = defaultWorkerResult(method, params)
+    for (const payload of result.connections) {
+      fixture.service.handleWorkerEvent({ event: 'device.status', payload })
+    }
+    return result
+  })
   const result = await fixture.service.start(startInput)
   assert.equal(result.status.state, 'starting')
   assert.deepEqual(fixture.progress, [])
@@ -161,6 +171,11 @@ test('connects bindings and publishes explicit session state', async () => {
   assert.equal(fixture.workerCalls[1].params.connections.length, 2)
   assert.equal(active.state, 'active')
   assert.equal(result.status.worker, 'ready')
+  assert.equal(
+    fixture.statuses.filter(({ state, worker }) => state === 'starting' && worker === 'ready')
+      .length,
+    1
+  )
   assert.equal(fixture.statuses[0].state, 'starting')
   assert.equal(fixture.statuses.at(-1).state, 'active')
   assert.deepEqual(fixture.progress[0], {
@@ -304,9 +319,55 @@ test('deduplicates device events and resets all active connections', async () =>
   fixture.service.handleWorkerEvent(event)
   assert.equal(fixture.events.length, 1)
 
-  await fixture.service.reset()
+  await fixture.service.reset('shortcut')
   assert.equal(fixture.workerCalls.at(-1).method, 'device.resetAll')
   assert.deepEqual(fixture.updates.at(-1).score, { total: 0, plus: 0, minus: 0, penalty: 0 })
+  const resetRequests = fixture.diagnostics.filter(
+    ({ event }) => event === 'counter.reset_requested'
+  )
+  assert.deepEqual(
+    resetRequests.map(({ details }) => details.reason),
+    ['enter_match', 'manual_reset']
+  )
+  assert.equal(resetRequests[1].details.trigger, 'shortcut')
+  assert.equal(resetRequests[1].details.contestantName, 'Alice')
+  const resetResults = fixture.diagnostics.filter(({ event }) => event === 'counter.reset_finished')
+  assert.equal(resetResults[1].details.resetId, resetRequests[1].details.resetId)
+  assert.equal(resetResults[1].details.ok, true)
+})
+
+test('a partial hardware reset preserves the score until both counters can reset', async () => {
+  const fixture = createFixture()
+  await fixture.service.start(startInput)
+  await fixture.service.enter()
+  const primary = 'match-ref-1-primary'
+  const secondary = 'match-ref-1-secondary'
+  const send = (connectionId, totalPlus) =>
+    fixture.service.handleWorkerEvent(
+      counterEvent({
+        eventId: `${connectionId}-${totalPlus}`,
+        payload: { connectionId, totalPlus, totalMinus: 0 }
+      })
+    )
+  send(primary, 8)
+  send(secondary, 3)
+  fixture.setWorkerImplementation(async () => ({
+    connections: [
+      { connectionId: primary, status: 'ok' },
+      { connectionId: secondary, status: 'error', error: 'BLE_UNAVAILABLE' }
+    ]
+  }))
+  await assert.rejects(fixture.service.reset('button'), { code: 'MATCH_DEVICE_RESET_FAILED' })
+  assert.equal(fixture.updates.at(-1).score.total, 5)
+  send(primary, 1)
+  assert.equal(fixture.events.at(-1).event.currentTotal, 6)
+  fixture.setWorkerImplementation(defaultWorkerResult)
+  await fixture.service.reconnectWorker()
+  send(secondary, 4)
+  send(secondary, 5)
+  assert.equal(fixture.events.at(-1).event.currentTotal, 5)
+  await fixture.service.reset('button')
+  assert.equal(fixture.updates.at(-1).score.total, 0)
 })
 
 test('does not attribute reset traffic to a contestant while switching context', async () => {
@@ -451,6 +512,193 @@ test('publishes worker reconnect failures without losing the active session', as
   assert.equal(fixture.service.getStatus().state, 'active')
   assert.equal(fixture.service.getStatus().worker, 'error')
   assert.equal(fixture.service.getStatus().errorCode, 'MATCH_WORKER_RECONNECT_FAILED')
+})
+
+test('retries only failed devices and continues counting without sending a reset', async () => {
+  const fixture = createFixture()
+  await fixture.service.start(startInput)
+  await fixture.service.enter()
+  const send = (id, role, totalPlus) =>
+    fixture.service.handleWorkerEvent(
+      counterEvent({
+        eventId: id,
+        payload: { connectionId: `match-ref-1-${role}`, totalPlus, totalMinus: 0 }
+      })
+    )
+  const secondaryStatus = (status) =>
+    fixture.service.handleWorkerEvent({
+      event: 'device.status',
+      payload: { connectionId: 'match-ref-1-secondary', status }
+    })
+  send('primary-before-retry', 'primary', 5)
+  send('secondary-before-retry', 'secondary', 3)
+  secondaryStatus('disconnected')
+  assert.equal(fixture.service.getStatus().worker, 'error')
+
+  let completeConnection
+  const pendingConnection = new Promise((resolve) => {
+    completeConnection = resolve
+  })
+  fixture.setWorkerImplementation(async (method, params) => {
+    if (method === 'device.connectMany') await pendingConnection
+    return defaultWorkerResult(method, params)
+  })
+  const callsBefore = fixture.workerCalls.length
+  const retry = fixture.service.reconnectWorker()
+  send('primary-during-retry', 'primary', 7)
+  assert.equal(fixture.events.at(-1).event.currentTotal, 4)
+  completeConnection()
+  await retry
+  assert.deepEqual(fixture.workerCalls.slice(callsBefore), [
+    {
+      method: 'device.connectMany',
+      params: {
+        retry: true,
+        connections: [{ connectionId: 'match-ref-1-secondary', deviceId: 'device-secondary' }]
+      }
+    }
+  ])
+  assert.deepEqual(fixture.updates.at(-1).status, { pri: 'connected', sec: 'connected' })
+  assert.equal(fixture.service.getStatus().worker, 'ready')
+  send('secondary-after-retry', 'secondary', 5)
+  assert.equal(fixture.events.at(-1).event.currentTotal, 2)
+  assert.equal(
+    fixture.diagnostics.filter(({ event }) => event === 'counter.reset_requested').length,
+    1
+  )
+  assert.equal(
+    fixture.diagnostics.find(({ event }) => event === 'device.retry_started').details.reason,
+    'manual_retry'
+  )
+  assert.equal(fixture.diagnostics.at(-1).event, 'counter.resumed')
+})
+
+test('automatic reconnection keeps saved scores and handles a counter that restarted offline', async () => {
+  const fixture = createFixture()
+  await fixture.service.start(startInput)
+  await fixture.service.enter()
+  const callsBefore = fixture.workerCalls.length
+  const connectionId = 'match-ref-1-primary'
+  const reportStatus = (status) =>
+    fixture.service.handleWorkerEvent({
+      event: 'device.status',
+      payload: { connectionId, status }
+    })
+  const send = (eventId, totalPlus, totalMinus, eventType = 1) =>
+    fixture.service.handleWorkerEvent(
+      counterEvent({
+        eventId,
+        payload: { connectionId, totalPlus, totalMinus, eventType }
+      })
+    )
+  send('before-interruption', 5, 1)
+  reportStatus('disconnected')
+  send('while-disconnected', 6, 1)
+  assert.equal(fixture.events.length, 1)
+  reportStatus('connected')
+  send('resumed-count', 7, 2)
+  assert.equal(fixture.events.at(-1).event.totalPlus, 7)
+  assert.equal(fixture.events.at(-1).event.majorPenalty, 2)
+
+  reportStatus('error')
+  reportStatus('connected')
+  send('device-zero-after-reconnect', 0, 0, 0)
+  const observedZero = fixture.diagnostics.at(-1)
+  assert.equal(observedZero.event, 'counter.zero_observed')
+  assert.equal(observedZero.details.previousScore, 7)
+  assert.equal(observedZero.details.score, 7)
+  send('counter-restarted', 1, 0)
+  send('counting-after-restart', 2, 1)
+  assert.equal(fixture.events.at(-1).event.totalPlus, 9)
+  assert.equal(fixture.events.at(-1).event.majorPenalty, 3)
+  assert.deepEqual(fixture.workerCalls.slice(callsBefore), [])
+})
+
+test('a device that missed the contestant change uses its first packet as a baseline without resetting', async () => {
+  const fixture = createFixture()
+  await fixture.service.start(startInput)
+  await fixture.service.enter()
+  const connectionId = 'match-ref-1-secondary'
+  const reportStatus = (status) =>
+    fixture.service.handleWorkerEvent({
+      event: 'device.status',
+      payload: { connectionId, status }
+    })
+  const send = (eventId, totalPlus) =>
+    fixture.service.handleWorkerEvent(
+      counterEvent({
+        eventId,
+        payload: { connectionId, totalPlus, totalMinus: 0 }
+      })
+    )
+  send('alice-subtraction-clicks', 6)
+  reportStatus('disconnected')
+  await fixture.service.transitionContext({
+    group_name: 'Final',
+    contestant_name: 'Bob',
+    binding_version_id: null,
+    progress_mode: 'reset',
+    disposition: 'complete',
+    expected_media_key: null
+  })
+  const callsBefore = fixture.workerCalls.length
+  reportStatus('connected')
+  send('first-packet-with-old-counts', 8)
+  assert.equal(fixture.events.length, 1)
+  send('bob-subtraction-click', 9)
+  assert.equal(fixture.events.at(-1).contestantName, 'Bob')
+  assert.equal(fixture.events.at(-1).event.totalMinus, 1)
+  assert.deepEqual(fixture.workerCalls.slice(callsBefore), [])
+})
+
+test('advances across groups without reconnecting the existing devices', async () => {
+  const fixture = createFixture()
+  await fixture.service.start(startInput)
+  await fixture.service.enter()
+  const callsBefore = fixture.workerCalls.length
+  const target = { groupName: 'Second', contestantName: 'Bob', referees: startInput.referees }
+  await assert.rejects(
+    fixture.service.advanceGroup({
+      ...target,
+      referees: [{ ...startInput.referees[0], primaryDeviceId: 'another-device' }]
+    }),
+    { code: 'MATCH_NEXT_GROUP_DEVICE_LAYOUT', message: /MATCH_NEXT_GROUP_DEVICE_LAYOUT/ }
+  )
+  assert.deepEqual(await fixture.service.advanceGroup(target), {
+    groupName: 'Second',
+    contestantName: 'Bob'
+  })
+  assert.deepEqual(
+    fixture.workerCalls.slice(callsBefore).map(({ method }) => method),
+    ['device.resetAll']
+  )
+  assert.equal(fixture.progress.at(-1).disposition, 'complete')
+  assert.equal(fixture.progress.at(-1).next.groupName, 'Second')
+  fixture.service.handleWorkerEvent(counterEvent({ eventId: 'new-group-event' }))
+  assert.equal(fixture.events.at(-1).groupName, 'Second')
+  assert.equal(fixture.events.at(-1).contestantName, 'Bob')
+  assert.deepEqual(fixture.updates.at(-1).status, { pri: 'connected', sec: 'connected' })
+})
+
+test('keeps a recovered device green when the retry returns an older failure', async () => {
+  const fixture = createFixture()
+  await fixture.service.start(startInput)
+  await fixture.service.enter()
+  const connectionId = 'match-ref-1-secondary'
+  const emitStatus = (status) =>
+    fixture.service.handleWorkerEvent({
+      event: 'device.status',
+      payload: { connectionId, deviceId: 'device-secondary', status }
+    })
+  emitStatus('disconnected')
+  fixture.setWorkerImplementation(async (method) => {
+    if (method !== 'device.connectMany') return { connectionId }
+    emitStatus('connected')
+    return { connections: [{ connectionId, status: 'error' }] }
+  })
+  await fixture.service.reconnectWorker()
+  assert.equal(fixture.service.getStatus().worker, 'ready')
+  assert.equal(fixture.updates.at(-1).status.sec, 'connected')
 })
 
 test('rejects duplicate device bindings before connecting', async () => {

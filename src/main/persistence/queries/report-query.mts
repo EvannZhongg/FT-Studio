@@ -1,7 +1,6 @@
 import type { CompetitionConfig } from '../../../shared/contracts/competition.mts'
 import type { CompetitionRepository } from '../repositories/competition-repository.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
-import { findFirstStage } from '../sqlite/competition-context.mts'
 import { filterResultRoster } from '../sqlite/stage-graph.mts'
 
 export interface CompetitionReport {
@@ -15,21 +14,21 @@ export interface CompetitionReport {
 
 export class ReportQuery {
   private readonly connection: SqliteConnection
-  private readonly competitions: Pick<CompetitionRepository, 'getConfig'>
+  private readonly competitions: Pick<CompetitionRepository, 'getStageConfig'>
 
   constructor(
     connection: SqliteConnection,
-    competitions: Pick<CompetitionRepository, 'getConfig'>
+    competitions: Pick<CompetitionRepository, 'getStageConfig'>
   ) {
     this.connection = connection
     this.competitions = competitions
   }
 
-  get(sourceKey: string): CompetitionReport | null {
-    const config = this.competitions.getConfig(sourceKey)
+  get(sourceKey: string, stageId?: string): CompetitionReport | null {
     const database = this.connection.requireDatabase()
-    const stage = findFirstStage(database, sourceKey)
-    if (!config || !stage) return null
+    const stage = this.competitions.getStageConfig(sourceKey, stageId)
+    if (!stage) return null
+    const { config } = stage
     const rows = database.prepare(
         `
       SELECT * FROM (
@@ -40,18 +39,16 @@ export class ReportQuery {
             PARTITION BY p.id, r.id
             ORDER BY e.rowid DESC
           ) AS row_position
-        FROM competitions c
-        JOIN stages s ON s.competition_id = c.id
-        JOIN competition_groups g ON g.stage_id = s.id
+        FROM competition_groups g
         JOIN contestants p ON p.group_id = g.id
         JOIN match_sessions ms ON ms.contestant_id = p.id
         JOIN score_events e ON e.match_session_id = ms.id
         JOIN referees r ON r.id = e.referee_id
-        WHERE s.id = ? AND ms.status NOT IN ('invalidated', 'skipped')
+        WHERE g.stage_id = ? AND ms.status NOT IN ('invalidated', 'skipped')
       ) WHERE row_position = 1
     `
       )
-      .all(stage.id) as Array<Record<string, string | number>>
+      .all(stage.stageId) as Array<Record<string, string | number>>
     const scores: CompetitionReport['scores'] = {}
     for (const row of rows) {
       const groupName = String(row.group_name)
@@ -65,6 +62,7 @@ export class ReportQuery {
         penalty: Number(row.major_penalty)
       }
     }
-    return { status: 'ok', config: { ...config, groups: filterResultRoster(database, stage.id, config.groups) }, scores }
+    const groups = filterResultRoster(database, stage.stageId, config.groups)
+    return { status: 'ok', config: { ...config, groups }, scores }
   }
 }

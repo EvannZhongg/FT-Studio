@@ -71,7 +71,7 @@ class FakeBleAdapter:
   async def find_ble(self, device_id, timeout):
     return self.device if device_id == self.device.address else None
 
-  def create_ble_client(self, device, disconnected_callback):
+  def create_ble_client(self, device, disconnected_callback, *, timeout: float):
     self.client = FakeBleClient(disconnected_callback)
     return self.client
 
@@ -169,6 +169,13 @@ class DeviceServiceTests(unittest.TestCase):
         "deviceId": "ble-device-1",
       }])
       self.assertEqual(connected["connections"][0]["status"], "connected")
+      client = adapter.client
+      retried = await service.connect_many([{
+        "connectionId": "judge-1-primary",
+        "deviceId": "ble-device-1",
+      }], retry=True)
+      self.assertEqual(retried["connections"][0]["status"], "connected")
+      self.assertIs(adapter.client, client)
       payload = struct.pack("<ibiiI", 2, 1, 3, 1, 1234)
       adapter.client.notify(None, payload)
       adapter.client.notify(None, payload)
@@ -192,6 +199,37 @@ class DeviceServiceTests(unittest.TestCase):
       self.assertEqual(renamed["name"], "Counter-Arena")
       self.assertEqual(adapter.client.writes[-1][0], b"\x02Counter-Arena")
       self.assertEqual(service.sessions, {})
+
+    asyncio.run(scenario())
+
+  def test_retry_replaces_a_disconnected_ble_session_and_ignores_late_events(self):
+    async def scenario():
+      emitted = []
+
+      async def emit(*event):
+        emitted.append(event)
+
+      adapter = FakeBleAdapter()
+      service = DeviceService(adapter, emit)
+      request = {"connectionId": "judge-1", "deviceId": adapter.device.address}
+      await service.connect_many([request])
+      previous = adapter.client
+      previous.is_connected = False
+      previous.disconnected_callback(previous)
+      await asyncio.sleep(0)
+      await asyncio.sleep(0)
+      self.assertEqual(emitted[-1][1]["status"], "error")
+      result = await service.connect_many([request], retry=True)
+      self.assertEqual(result["connections"][0]["status"], "connected")
+      self.assertIsNot(previous, adapter.client)
+      emitted.clear()
+      previous.disconnected_callback(previous)
+      previous.notify(None, struct.pack("<ibiiI", 5, 1, 5, 0, 1234))
+      adapter.client.notify(None, struct.pack("<ibiiI", 6, 1, 6, 0, 1235))
+      await asyncio.sleep(0)
+      await asyncio.sleep(0)
+      self.assertEqual([event[1]["totalPlus"] for event in emitted], [6])
+      await service.close()
 
     asyncio.run(scenario())
 

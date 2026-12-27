@@ -14,6 +14,7 @@ import {
   nodeExportFileWriter
 } from '../infrastructure/filesystem/export-artifact-saver.mts'
 import { StartupLog } from '../infrastructure/filesystem/startup-log.mts'
+import { ScoringLog } from '../infrastructure/filesystem/scoring-log.mts'
 import { PlatformWorkerManager } from '../infrastructure/platform-worker/platform-worker-manager.mjs'
 import { registerAppIpc } from '../ipc/register-app.mts'
 import { registerCompetitionIpc } from '../ipc/register-competitions.mts'
@@ -49,6 +50,10 @@ export function bootstrapDesktopApp(options: DesktopBootstrapOptions): void {
 
 async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<void> {
   const localData = new LocalDataManager(getDataRoot(app))
+  const scoringLog = new ScoringLog(localData.dataRoot, {
+    onError: (error) => console.error('[Electron] Failed to write scoring log:', error)
+  })
+  scoringLog.write('info', 'app.started', { version: app.getVersion(), platform: process.platform })
   const startupLog = new StartupLog(localData.dataRoot, {
     reportError: (operation, error) => {
       console.error(`[Electron] Failed to ${operation} startup log:`, error)
@@ -57,6 +62,9 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
   if (app.isPackaged) {
     startupLog.init()
     startupLog.write('whenReady done')
+  }
+  const closeLogs = async (): Promise<void> => {
+    await Promise.all([startupLog.close(), scoringLog.close()])
   }
 
   electronApp.setAppUserModelId('com.freakthrow.FT Engine')
@@ -76,6 +84,10 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
       const message = `Device shutdown (${reason}): worker=${result.worker.status}`
       console.log('[Electron]', message)
       startupLog.write(message)
+      scoringLog.write(result.ok ? 'info' : 'warn', 'worker.devices_stopped', {
+        reason,
+        status: result.worker.status
+      })
     }
   })
 
@@ -89,11 +101,15 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
       return platformWorkerManager.request(method, params, timeoutMs)
     },
     persistEvent: (input) => localData.requireDatabase().appendMatchScoreEvent(input),
-    activateContext: (context, occurredAt, referees) => {
-      localData.requireDatabase().activateMatchSession(context, occurredAt, referees)
+    activateContext: (context, occurredAt, referees, saveDeviceBindings) => {
+      localData
+        .requireDatabase()
+        .activateMatchSession(context, occurredAt, referees, saveDeviceBindings)
     },
-    transitionContext: (current, next, disposition, occurredAt) => {
-      localData.requireDatabase().transitionMatchSession(current, next, disposition, occurredAt)
+    transitionContext: (current, next, disposition, occurredAt, nextReferees) => {
+      localData
+        .requireDatabase()
+        .transitionMatchSession(current, next, disposition, occurredAt, nextReferees)
     },
     finishContext: (context, disposition, occurredAt) => {
       localData.requireDatabase().finishMatchSession(context, disposition, occurredAt)
@@ -107,6 +123,7 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
     emitRefereeUpdate: (update) => sendMatchEvent(IPC_CHANNELS.match.refereeUpdated, update),
     emitContextUpdate: (context) => sendMatchEvent(IPC_CHANNELS.match.contextUpdated, context),
     emitStatusUpdate: (status) => sendMatchEvent(IPC_CHANNELS.match.statusUpdated, status),
+    logDiagnostic: (level, event, details) => scoringLog.write(level, event, details),
     onError: (code, error) => {
       console.error('[Electron] Match session error:', code, error || '')
       startupLog.write(`Match session error: ${code}`)
@@ -127,9 +144,12 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
   platformWorkerManager = new PlatformWorkerManager({
     createClient: createPlatformWorkerClient,
     onEvent: (message: unknown) => matchSession.handleWorkerEvent(message),
-    onUnavailable: () => matchSession.markWorkerUnavailable(),
-    isSessionActive: () => matchSession.isActive(),
-    reconnectSession: () => matchSession.reconnectWorker(),
+    onUnavailable: ({ code, signal }) => {
+      scoringLog.write('warn', 'worker.exited', { code, signal })
+      matchSession.markWorkerUnavailable()
+    },
+    isSessionActive: () => matchSession.canRetryDevices(),
+    reconnectSession: (reason) => matchSession.reconnectWorker(reason),
     log: (level: string, message: string) => {
       if (level === 'error') console.error('[Electron]', message)
       else if (level === 'warn') console.warn('[Electron]', message)
@@ -162,8 +182,8 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
 
   const exportService = new ExportService(
     {
-      getSnapshot: (sourceKey) =>
-        localData.requireDatabase().getCompetitionExportSnapshot(sourceKey)
+      getSnapshot: (sourceKey, stageId) =>
+        localData.requireDatabase().getCompetitionExportSnapshot(sourceKey, stageId)
     },
     nodeExportFileWriter
   )
@@ -214,7 +234,7 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
     stopDeviceSessions,
     stopWorker: () => workerManager.stop(),
     closeDatabase: () => localData.closeDatabase(),
-    closeLog: () => startupLog.close(),
+    closeLog: closeLogs,
     deleteLocalDataFiles: () => localData.deleteFiles(),
     quitAndInstall: () => autoUpdater.quitAndInstall(),
     relaunchProcess: () => app.relaunch(),
@@ -226,10 +246,8 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
     hasMainWindow: () => Boolean(windows.getMainWindow()),
     createMainWindow: () => windows.createMainWindow(),
     unregisterShortcuts: () => globalShortcut.unregisterAll(),
-    closeDatabase: () => {
-      localData.closeDatabase()
-      void startupLog.close()
-    },
+    closeDatabase: () => localData.closeDatabase(),
+    closeLogs,
     terminateWorker: () => workerManager.terminate(),
     stopWorker: () => workerManager.stop()
   })
@@ -246,10 +264,12 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
 
   try {
     await workerManager.start()
+    scoringLog.write('info', 'worker.ready')
   } catch (error) {
     const message = errorMessage(error)
     console.error('[Electron] Platform Worker unavailable:', message)
     startupLog.write(`Platform Worker unavailable: ${message}`)
+    scoringLog.write('error', 'worker.start_failed')
     workerManager.scheduleRestart()
   }
 

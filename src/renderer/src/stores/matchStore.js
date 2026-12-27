@@ -103,6 +103,9 @@ export const useMatchStore = defineStore('match', {
           groupName,
           contestantName,
           attemptNumber: competitionStore.activeAttemptNumber,
+          ...(typeof config.saveDeviceBindings === 'boolean'
+            ? { saveDeviceBindings: config.saveDeviceBindings }
+            : {}),
           referees: config.referees.map((referee) => ({
             index: referee.index,
             name: referee.name || `Referee ${referee.index}`,
@@ -121,14 +124,19 @@ export const useMatchStore = defineStore('match', {
       }
     },
 
+    async advanceGroup(input) {
+      this.currentContext = await window.ftEngine.match.advanceGroup(input)
+      this.activePlayback = null
+    },
+
     async enterMatch() {
       this.matchStatus = await window.ftEngine.match.enter()
       this.matchActive = this.matchStatus.state === 'active'
     },
 
-    async resetAll() {
+    async resetAll(trigger) {
       if (!window.ftEngine?.match) throw new Error('LOCAL_MATCH_UNAVAILABLE')
-      await window.ftEngine.match.reset()
+      await window.ftEngine.match.reset(trigger)
     },
 
     async stopMatch(action) {

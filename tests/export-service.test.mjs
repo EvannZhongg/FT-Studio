@@ -73,7 +73,9 @@ function createFixture() {
   })
   const written = []
   const exports = new ExportService(
-    { getSnapshot: (sourceKey) => database.getCompetitionExportSnapshot(sourceKey) },
+    {
+      getSnapshot: (sourceKey, stageId) => database.getCompetitionExportSnapshot(sourceKey, stageId)
+    },
     {
       write: async (outputPath, data) => {
         written.push({ outputPath, data })
@@ -378,6 +380,86 @@ test('generates raw and scaled report CSV with escaping and dual-referee penalti
     assert.match(scaled, /2,Bob,30\.00,30\.00,1,29\.00/)
   } finally {
     fixture.database.close()
+  }
+})
+
+test('reads and exports only the selected stage when group and player names repeat', () => {
+  const { database, competition, exports } = createFixture()
+  try {
+    const sourceKey = competition.id
+    const otherCompetition = database.createCompetition({ name: 'Other event', mode: 'TOURNAMENT' })
+    const foreignStage = database.listStages(otherCompetition.id)[0]
+    const groupName = 'Final'
+    const contestantName = 'Alice, Jr'
+    const { id: stageId } = database.createStage(sourceKey, {
+      name: 'Second stage',
+      attempts: 1,
+      groups: [
+        {
+          name: groupName,
+          refCount: 1,
+          players: [contestantName],
+          referees: [
+            {
+              index: 1,
+              name: 'Final Judge',
+              mode: 'SINGLE',
+              primaryDeviceId: 'device-1',
+              secondaryDeviceId: ''
+            }
+          ]
+        }
+      ]
+    })
+    assert.deepEqual(database.getReport(sourceKey, stageId).scores, {})
+    appendEvent(database, sourceKey, {
+      stageId,
+      groupName,
+      contestantName,
+      refereeIndex: 1,
+      eventId: 'second-stage-score',
+      systemTime: '2026-12-27T10:00:00.000Z',
+      deviceTimestampMs: 100,
+      totalPlus: 27,
+      totalMinus: 0,
+      currentTotal: 27,
+      majorPenalty: 0
+    })
+
+    const report = database.getReport(sourceKey, stageId)
+    assert.deepEqual(
+      report.config.groups.map(({ name }) => name),
+      [groupName]
+    )
+    assert.equal(report.config.groups[0].referees[0].name, 'Final Judge')
+    assert.equal(report.scores[groupName][contestantName][1].total, 27)
+    assert.deepEqual(database.getReport(sourceKey).scores, {})
+    assert.equal(database.getReport(sourceKey, foreignStage.id), null)
+    assert.equal(database.getCompetitionExportSnapshot(sourceKey, foreignStage.id), null)
+
+    const csv = exports.buildReport({
+      sourceKey,
+      stageId,
+      groupName,
+      view: 'RAW',
+      scaleRatio: 60,
+      includePenalty: true
+    })
+    assert.match(strFromU8(csv.data), /Final Judge/)
+    assert.match(strFromU8(csv.data), /"Alice, Jr",27/)
+    assert.doesNotMatch(strFromU8(csv.data), /Bob/)
+
+    const details = exports.buildDetails({
+      scope: { sourceKey, stageId, groupNames: [groupName], contestantNames: [contestantName] },
+      includeCsv: true,
+      includeSrt: false,
+      srtMode: 'TOTAL'
+    })
+    const logs = Object.values(unzipSync(details.data))
+    assert.equal(logs.length, 1)
+    assert.match(strFromU8(logs[0]), /0\.000,27,0,27,0/)
+  } finally {
+    database.close()
   }
 })
 

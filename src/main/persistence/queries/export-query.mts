@@ -3,33 +3,31 @@ import type {
   ExportScoreEvent
 } from '../../application/exports/export-service.mts'
 import type { CompetitionRepository } from '../repositories/competition-repository.mts'
-import { findFirstStage, resolveCompetition } from '../sqlite/competition-context.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
 import { filterResultRoster } from '../sqlite/stage-graph.mts'
 
 export class ExportQuery {
   private readonly connection: SqliteConnection
-  private readonly competitions: Pick<CompetitionRepository, 'getConfig'>
+  private readonly competitions: Pick<CompetitionRepository, 'getStageConfig'>
 
   constructor(
     connection: SqliteConnection,
-    competitions: Pick<CompetitionRepository, 'getConfig'>
+    competitions: Pick<CompetitionRepository, 'getStageConfig'>
   ) {
     this.connection = connection
     this.competitions = competitions
   }
 
-  getCompetitionSnapshot(sourceKey: string): CompetitionExportSnapshot | null {
+  getCompetitionSnapshot(sourceKey: string, stageId?: string): CompetitionExportSnapshot | null {
     const database = this.connection.requireDatabase()
-    if (!resolveCompetition(database, sourceKey)) return null
     database.exec('BEGIN')
     try {
-      const config = this.competitions.getConfig(sourceKey)
-      const stage = findFirstStage(database, sourceKey)
-      if (!config || !stage) {
+      const stage = this.competitions.getStageConfig(sourceKey, stageId)
+      if (!stage) {
         database.exec('COMMIT')
         return null
       }
+      const { config } = stage
       const rows = database
         .prepare(
           `
@@ -47,7 +45,7 @@ export class ExportQuery {
         ORDER BY g.position, p.position, r.referee_index, e.system_time, e.rowid
       `
         )
-        .all(stage.id) as Array<Record<string, string | number>>
+        .all(stage.stageId) as Array<Record<string, string | number>>
       const events = new Map<string, ExportScoreEvent[]>()
       for (const row of rows) {
         const key = exportEventKey(
@@ -76,7 +74,7 @@ export class ExportQuery {
       const snapshot: CompetitionExportSnapshot = {
         sourceKey: config.id,
         competitionName: config.name,
-        groups: filterResultRoster(database, stage.id, config.groups).map((group) => ({
+        groups: filterResultRoster(database, stage.stageId, config.groups).map((group) => ({
           name: group.name,
           refCount: group.refCount,
           contestants: group.players.map((contestantName) => ({

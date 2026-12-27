@@ -9,7 +9,11 @@ import type {
   CompetitionConfig,
   CompetitionListItem
 } from '../../../shared/contracts/competition.mts'
-import { findFirstStage, resolveCompetition } from '../sqlite/competition-context.mts'
+import {
+  findCompetitionStage,
+  findFirstStage,
+  resolveCompetition
+} from '../sqlite/competition-context.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
 import { readStageGroups, replaceStageGraph, updateStageBindings } from '../sqlite/stage-graph.mts'
 
@@ -82,10 +86,17 @@ export class CompetitionRepository {
   }
 
   getConfig(sourceKey: string): CompetitionConfig | null {
+    return this.getStageConfig(sourceKey)?.config ?? null
+  }
+
+  getStageConfig(
+    sourceKey: string,
+    stageId?: string
+  ): { stageId: string; config: CompetitionConfig } | null {
     const database = this.connection.requireDatabase()
     const competition = resolveCompetition(database, sourceKey)
     if (!competition) return null
-    const stage = findFirstStage(database, competition.id)
+    const stage = findCompetitionStage(database, competition.id, stageId)
     if (!stage) return null
     const groups = readStageGroups(database, stage.id)
     const mediaRows = database
@@ -117,14 +128,7 @@ export class CompetitionRepository {
         updated_at: row.updated_at
       }
     }
-    return {
-      id: competition.id,
-      name: competition.name,
-      mode: competition.mode,
-      createdAt: competition.createdAt,
-      groups,
-      media
-    }
+    return { stageId: stage.id, config: { ...competition, groups, media } }
   }
 
   list(): CompetitionListItem[] {

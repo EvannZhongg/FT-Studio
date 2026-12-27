@@ -1,6 +1,19 @@
 export const LATEST_SCHEMA_VERSION = 6
 export const DATABASE_APPLICATION_ID = 0x4654454e
 
+export const REFEREE_BINDING_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS competition_referee_defaults (
+    competition_id TEXT PRIMARY KEY REFERENCES competitions(id) ON DELETE CASCADE,
+    referees_json TEXT NOT NULL,
+    source_stage_id TEXT REFERENCES stages(id) ON DELETE SET NULL,
+    source_group_name TEXT
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS group_referee_bindings_cleared (
+    group_id TEXT PRIMARY KEY REFERENCES competition_groups(id) ON DELETE CASCADE
+  ) STRICT;
+`
+
 export const SCHEMA_SQL = `
   BEGIN IMMEDIATE;
 
