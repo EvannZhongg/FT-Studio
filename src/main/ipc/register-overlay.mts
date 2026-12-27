@@ -1,10 +1,13 @@
 import { ipcMain } from 'electron'
+import type { MatchSessionService } from '../match/match-session.mts'
+import type { LocalDatabase } from '../persistence/local-database.mts'
 import { IPC_CHANNELS } from '../../shared/ipc-contract.ts'
 import type { DesktopWindowManager } from '../app/windows.mts'
 
 export function registerOverlayIpc(
   windows: DesktopWindowManager,
-  getMatchStatus: () => unknown
+  session: Pick<MatchSessionService, 'getStatus' | 'getLiveSnapshot'>,
+  database: () => Pick<LocalDatabase, 'getLiveRanking'>
 ): void {
   ipcMain.on(IPC_CHANNELS.overlay.ready, (event) => {
     if (
@@ -12,7 +15,13 @@ export function registerOverlayIpc(
     ) {
       return
     }
-    windows.handleOverlayReady(event, getMatchStatus())
+    windows.handleOverlayReady(event, session.getStatus(), session.getLiveSnapshot())
+  })
+
+  ipcMain.handle(IPC_CHANNELS.overlay.getRanking, (event) => {
+    if (!windows.isSender(event, windows.getOverlayWindow())) throw new Error('IPC_UNAUTHORIZED')
+    const live = session.getLiveSnapshot()
+    return live ? database().getLiveRanking(live.context) : null
   })
 
   ipcMain.on(IPC_CHANNELS.overlay.open, (event, value) => {

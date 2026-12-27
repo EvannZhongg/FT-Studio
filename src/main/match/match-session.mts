@@ -187,6 +187,14 @@ export class MatchSessionService {
     })
   }
 
+  getLiveSnapshot() {
+    if (this.state !== 'active') return null
+    return {
+      context: this.currentContext(),
+      referees: Array.from(this.referees.values(), (runtime) => this.refereeUpdate(runtime))
+    }
+  }
+
   getStatus(): MatchStatusUpdate {
     return {
       state: this.state,
@@ -292,9 +300,8 @@ export class MatchSessionService {
       )
       this.preparedMatch = null
       this.state = 'active'
-      this.restoreScores(scores)
+      this.restoreContext(scores)
       this.log('match.entered', { restoredReferees: scores.length })
-      this.emitContext({ groupName: this.groupName, contestantName: this.contestantName })
       this.publishStatus()
       return this.getStatus()
     } finally {
@@ -463,7 +470,7 @@ export class MatchSessionService {
       contextTransitioned = true
       this.groupName = groupName
       this.contestantName = contestantName
-      this.restoreScores(scores)
+      this.restoreContext(scores)
       const playback = targetMedia.binding
         ? this.mediaSession.beginPlayback(next, targetMedia.binding.version_id)
         : null
@@ -474,7 +481,6 @@ export class MatchSessionService {
         previous: current,
         disposition: input.disposition
       })
-      this.emitContext({ groupName, contestantName })
       this.publishStatus()
       return {
         group_name: groupName,
@@ -545,13 +551,12 @@ export class MatchSessionService {
       for (const referee of referees) this.referees.get(referee.index)!.name = referee.name
       this.mediaSession.reset()
       this.media = 'not_ready'
-      this.restoreScores(scores)
+      this.restoreContext(scores)
       this.log('match.context_changed', {
         reason: 'advance_group',
         previous: current,
         disposition: 'complete'
       })
-      this.emitContext({ groupName, contestantName })
       this.publishStatus()
       return { groupName, contestantName }
     } finally {
@@ -861,6 +866,12 @@ export class MatchSessionService {
     }
   }
 
+  private restoreContext(scores: Array<RefereeScore & { index: number; savedAt: string }>): void {
+    // Invalidate the previous leaderboard before any new contestant totals are sent.
+    this.notifier.context({ groupName: this.groupName, contestantName: this.contestantName })
+    this.restoreScores(scores)
+  }
+
   private restoreScores(scores: Array<RefereeScore & { index: number; savedAt: string }>): void {
     const byReferee = new Map(scores.map((score) => [score.index, score]))
     this.lastSavedAt = scores.reduce<string | null>(
@@ -1123,17 +1134,17 @@ export class MatchSessionService {
   }
 
   private emitReferee(runtime: RefereeRuntime): void {
-    this.notifier.referee({
+    this.notifier.referee(this.refereeUpdate(runtime))
+  }
+
+  private refereeUpdate(runtime: RefereeRuntime): MatchRefereeUpdate {
+    return {
       index: runtime.index,
       name: runtime.name,
       mode: runtime.mode,
       score: this.effectiveScore(runtime),
       status: { ...runtime.status }
-    })
-  }
-
-  private emitContext(context: { groupName: string; contestantName: string }): void {
-    this.notifier.context(context)
+    }
   }
 
   private publishStatus(): void {

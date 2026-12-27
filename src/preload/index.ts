@@ -89,6 +89,7 @@ const IPC_CHANNELS = {
     ready: 'overlay:ready',
     setClickThrough: 'overlay:set-click-through',
     scoreAction: 'overlay:score-action',
+    getRanking: 'overlay:get-ranking',
     initialData: 'overlay:initial-data'
   }
 } as const satisfies IpcChannels

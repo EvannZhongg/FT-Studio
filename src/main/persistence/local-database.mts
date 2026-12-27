@@ -252,6 +252,10 @@ export class LocalDatabase {
     return this.replay.get(sourceKey, groupName, contestantName)
   }
 
+  getLiveRanking(context: MatchProgressContext) {
+    return this.reports.liveRanking(context)
+  }
+
   getReport(sourceKey: string, stageId?: string): CompetitionReport | null {
     return this.reports.get(sourceKey, stageId)
   }

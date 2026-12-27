@@ -21,6 +21,7 @@ const IPC_CHANNELS = {
     ready: 'overlay:ready',
     setClickThrough: 'overlay:set-click-through',
     scoreAction: 'overlay:score-action',
+    getRanking: 'overlay:get-ranking',
     initialData: 'overlay:initial-data'
   }
 } as const satisfies {
@@ -43,6 +44,7 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): Unsubscr
 }
 
 const ftOverlay = {
+  getRanking: () => ipcRenderer.invoke(IPC_CHANNELS.overlay.getRanking),
   ready: () => ipcRenderer.send(IPC_CHANNELS.overlay.ready),
   close: () => ipcRenderer.send(IPC_CHANNELS.overlay.close),
   scoreAction: (action) => ipcRenderer.send(IPC_CHANNELS.overlay.scoreAction, action),

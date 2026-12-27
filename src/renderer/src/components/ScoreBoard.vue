@@ -1305,8 +1305,6 @@ const confirmOverlay = async () => {
   showWindowSelector.value = false
   if (window.ftEngine?.overlay) {
     const initialState = {
-      referees: JSON.parse(JSON.stringify(store.referees)),
-      context: JSON.parse(JSON.stringify(store.currentContext)),
       projectConfig: JSON.parse(JSON.stringify(competitionStore.projectConfig)),
       stages: JSON.parse(JSON.stringify(competitionStore.stages)),
       activeStageId: competitionStore.activeStageId,

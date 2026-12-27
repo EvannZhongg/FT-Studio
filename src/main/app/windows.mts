@@ -6,7 +6,11 @@ import {
   type IpcMainInvokeEvent
 } from 'electron'
 import { join } from 'node:path'
-import { IPC_CHANNELS } from '../../shared/ipc-contract.ts'
+import {
+  IPC_CHANNELS,
+  type OverlayInitialState,
+  type MatchStatusUpdate
+} from '../../shared/ipc-contract.ts'
 import { normalizeOverlayOptions } from '../security.mjs'
 import { calculateMainWindowLayout } from './window-layout.mts'
 
@@ -28,7 +32,7 @@ export class DesktopWindowManager {
   private readonly dependencies: DesktopWindowManagerDependencies
   private mainWindow: BrowserWindow | null = null
   private overlayWindow: BrowserWindow | null = null
-  private overlayInitialState: unknown = null
+  private overlayInitialState: Record<string, unknown> | null = null
   private mainWindowCloseInProgress = false
 
   constructor(dependencies: DesktopWindowManagerDependencies) {
@@ -180,11 +184,6 @@ export class DesktopWindowManager {
       void window.loadFile(join(__dirname, '../renderer/index.html'), { search: 'mode=overlay' })
     }
     window.setIgnoreMouseEvents(true, { forward: true })
-    window.webContents.on('did-finish-load', () => {
-      if (initialState && !window.isDestroyed()) {
-        window.webContents.send(IPC_CHANNELS.overlay.initialData, initialState)
-      }
-    })
     window.on('closed', () => {
       if (this.overlayWindow === window) {
         this.overlayWindow = null
@@ -200,13 +199,21 @@ export class DesktopWindowManager {
     if (window && !window.isDestroyed()) window.close()
   }
 
-  handleOverlayReady(event: IpcMainEvent, matchStatus: unknown): void {
-    const window = BrowserWindow.fromWebContents(event.sender)
-    if (!window) return
-    if (this.overlayInitialState) {
-      window.webContents.send(IPC_CHANNELS.overlay.initialData, this.overlayInitialState)
+  handleOverlayReady(
+    event: IpcMainEvent,
+    matchStatus: MatchStatusUpdate,
+    live: Pick<OverlayInitialState, 'context' | 'referees'> | null
+  ): void {
+    // Read totals at ready time so events received while the overlay loaded are not lost.
+    if (live) {
+      const { groupName, contestantName } = live.context
+      event.sender.send(IPC_CHANNELS.overlay.initialData, {
+        ...this.overlayInitialState,
+        context: { groupName, contestantName },
+        referees: live.referees
+      })
     }
-    window.webContents.send(IPC_CHANNELS.match.statusUpdated, matchStatus)
+    event.sender.send(IPC_CHANNELS.match.statusUpdated, matchStatus)
   }
 
   setOverlayClickThrough(event: IpcMainEvent, ignore: unknown): void {

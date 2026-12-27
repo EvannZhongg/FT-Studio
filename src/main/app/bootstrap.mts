@@ -290,7 +290,7 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
   registerQueryIpc(ipcContext)
   registerExportIpc(ipcContext, exportService, (buildArtifact) => exportSaver.save(buildArtifact))
   registerWindowIpc(windows)
-  registerOverlayIpc(windows, () => matchSession.getStatus())
+  registerOverlayIpc(windows, matchSession, () => localData.requireDatabase())
   registerPlatformIpc(ipcContext, workerManager)
   registerDeviceIpc(ipcContext, workerManager)
   registerShortcutIpc(windows, globalShortcut)

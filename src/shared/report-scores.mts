@@ -1,5 +1,5 @@
-import type { CompetitionGroupConfig } from './contracts/competition.mts'
-import type { ReportResult } from './ipc-contract'
+import type { CompetitionGroupConfig, CompetitionRefereeConfig } from './contracts/competition.mts'
+import type { ReportResult, ScoreRow } from './ipc-contract'
 
 function scoreRows(group: CompetitionGroupConfig, scores: ReportResult['scores']) {
   const groupScores = scores[group.name]
@@ -41,7 +41,18 @@ export function scaledReportRows(
   scaleRatio: number,
   includePenalty: boolean
 ) {
-  const rows = scoreRows(group, scores)
+  return scaleScoreRows(scoreRows(group, scores), group, scaleRatio, includePenalty)
+}
+
+export function scaleScoreRows(
+  rows: ScoreRow[],
+  group: {
+    refCount: number
+    referees: Array<Pick<CompetitionRefereeConfig, 'index' | 'mode'>>
+  },
+  scaleRatio: number,
+  includePenalty: boolean
+) {
   const maxima = Array<number>(group.refCount).fill(0)
   for (const row of rows) {
     row.scores.forEach((score, index) => {

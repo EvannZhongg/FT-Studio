@@ -184,6 +184,78 @@ test.afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+test('live ranking reads only started attempts, including zeroes, in first entry order', () => {
+  const { database, context, stageId } = createFixture()
+  const at = '2026-07-19T00:00:00.000Z'
+  try {
+    database.updateStage(stageId, {
+      name: 'Main',
+      attempts: 2,
+      groups: [
+        {
+          ...group,
+          players: ['Alice', 'Bob', 'Skip', 'Invalid', 'Later'],
+          scaleRatio: 75,
+          penaltyEnabled: false
+        },
+        { ...group, name: 'Other' }
+      ]
+    })
+    const a = context('Alice')
+    const b = context('Bob')
+    const skip = context('Skip')
+    const invalid = context('Invalid')
+    database.activateMatchSession(skip, at)
+    database.transitionMatchSession(skip, invalid, 'skip', at)
+    database.finishMatchSession(invalid, 'invalidate', at)
+    database.activateMatchSession(b, at)
+    assert.deepEqual(database.getLiveRanking(b).rows, [{ player: 'Bob', scores: [null] }])
+    for (const total of [25, 10]) {
+      database.appendMatchScoreEvent({
+        ...b,
+        refereeIndex: 1,
+        event: {
+          eventId: randomUUID(),
+          connectionId: 'judge',
+          deviceId: 'counter',
+          role: 'primary',
+          eventType: 1,
+          deviceTimestampMs: 1,
+          receivedAt: at,
+          systemTime: at,
+          totalPlus: 25,
+          totalMinus: 25 - total,
+          currentTotal: total,
+          majorPenalty: 0
+        }
+      })
+    }
+    database.transitionMatchSession(b, a, 'complete', at)
+    database.close()
+    database.open()
+    assert.deepEqual(database.getLiveRanking(a), {
+      groupName: 'Final',
+      contestantName: 'Alice',
+      scaleRatio: 75,
+      penaltyEnabled: false,
+      refCount: 1,
+      rows: [
+        { player: 'Bob', scores: [{ total: 10, penalty: 0 }] },
+        { player: 'Alice', scores: [null] }
+      ]
+    })
+    for (const next of [
+      { ...a, attemptNumber: 2 },
+      { ...a, groupName: 'Other' }
+    ]) {
+      database.activateMatchSession(next, at)
+      assert.deepEqual(database.getLiveRanking(next).rows, [{ player: 'Alice', scores: [null] }])
+    }
+  } finally {
+    database.close()
+  }
+})
+
 test('inherits the latest devices without saving group bindings until they are explicitly edited', () => {
   const { database, competition, stageId, context } = createFixture()
   const at = '2026-07-19T00:00:00.000Z'
@@ -483,8 +555,13 @@ test('prepares without committing, resumes the saved contestant and accumulates 
     assert.equal(updates.at(-1).score.total, 4)
     sendCount(resumed, 'after-pause', 2)
     assert.equal(updates.at(-1).score.total, 6)
+    const snapshot = resumed.getLiveSnapshot()
+    assert.deepEqual(snapshot.context, context('Bob'))
+    assert.equal(snapshot.referees[0].score.total, 6)
     await resumed.reset()
     assert.equal(database.readMatchScores(context('Bob'))[0].total, 0)
+    assert.equal(resumed.getLiveSnapshot().referees[0].score.total, 0)
+    assert.equal(database.getLiveRanking(context('Bob')).rows[0].scores[0].total, 0)
     assert.equal(updates.at(-1).score.total, 0)
     resumed.finishCurrent('invalidate')
     assert.equal(database.getReport(competition.id).scores.Final, undefined)

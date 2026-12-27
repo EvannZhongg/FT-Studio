@@ -19,6 +19,7 @@ import type {
   ReportExportRequest
 } from './contracts/export.mts'
 import type { CompetitionStageConfig, StageConfigInput } from './contracts/stage.mts'
+import type { GroupSettings } from './group-settings.mts'
 
 export const IPC_CHANNELS = {
   app: {
@@ -106,6 +107,7 @@ export const IPC_CHANNELS = {
     ready: 'overlay:ready',
     setClickThrough: 'overlay:set-click-through',
     scoreAction: 'overlay:score-action',
+    getRanking: 'overlay:get-ranking',
     initialData: 'overlay:initial-data'
   }
 } as const
@@ -296,9 +298,20 @@ export interface ReportResult {
   >
 }
 
+export interface ScoreRow {
+  player: string
+  scores: Array<{ total: number; penalty: number } | null>
+}
+
+export interface LiveRanking extends GroupSettings {
+  groupName: string
+  contestantName: string
+  rows: ScoreRow[]
+}
+
 export interface OverlayInitialState {
-  referees: Record<string, unknown>
-  context: Record<string, unknown>
+  referees: MatchRefereeUpdate[]
+  context: { groupName: string; contestantName: string }
   projectConfig: Record<string, unknown>
   stages: CompetitionStageConfig[]
   activeStageId: string
@@ -307,7 +320,7 @@ export interface OverlayInitialState {
 
 export interface OverlayOpenOptions {
   bounds: OverlayBounds | null
-  initialState: OverlayInitialState
+  initialState: Omit<OverlayInitialState, 'referees' | 'context'>
 }
 
 export type OverlayScoreAction = 'next' | 'reset'
@@ -437,6 +450,7 @@ export interface FtEngineApi {
 }
 
 export interface FtOverlayApi {
+  getRanking: () => Promise<LiveRanking | null>
   ready: () => void
   close: () => void
   scoreAction: (action: OverlayScoreAction) => void

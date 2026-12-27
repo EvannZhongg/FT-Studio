@@ -52,6 +52,10 @@ export class SqliteConnection {
       )
       if (initialize) database.exec(SCHEMA_SQL)
       database.exec(REFEREE_BINDING_SCHEMA_SQL)
+      // Within each pair, SQLite orders index entries by rowid (event insertion order).
+      database.exec(
+        'CREATE INDEX IF NOT EXISTS score_events_session_referee ON score_events(match_session_id, referee_id)'
+      )
       const hasSettings = database
         .prepare("SELECT 1 FROM pragma_table_info('stages') WHERE name = 'group_defaults'")
         .get()

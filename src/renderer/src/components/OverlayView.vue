@@ -44,12 +44,40 @@
           <input type="color" v-model="config.color">
         </div>
 
+        <div class="setting-row">
+          <label for="overlay-ranking">{{ $t('ov_ranking') }}</label>
+          <input id="overlay-ranking" v-model="config.showRanking" type="checkbox" />
+        </div>
+
+        <div v-if="config.showRanking" class="setting-row">
+          <label for="ranking-size">{{ $t('ov_ranking_size') }}</label>
+          <input
+            id="ranking-size"
+            type="number"
+            min="1"
+            :max="MAX_RANKING_SIZE"
+            :value="config.rankingSize"
+            @change="setRankingSize"
+            @keydown.enter="$event.target.blur()"
+          />
+        </div>
+
         <div class="setting-actions">
           <button class="btn-reset-style" @click="resetStyle">{{ $t('ov_btn_reset_def') }}</button>
           <button class="btn-close-settings" @click="showSettings = false">{{ $t('ov_btn_close_settings') }}</button>
         </div>
       </div>
     </div>
+
+    <LiveRanking
+      v-if="config.showRanking"
+      class="score-card ranking-card"
+      :size="config.rankingSize"
+      :style="[rankingStyle, cardStyle]"
+      @mousedown="startDrag($event, 'ranking')"
+      @mouseenter="setIgnoreMouse(false)"
+      @mouseleave="handleCardLeave"
+    />
 
     <div
       v-if="showWaveform"
@@ -141,11 +169,16 @@ import { useCompetitionStore } from '../stores/competitionStore'
 import { useMatchStore } from '../stores/matchStore'
 import { realtimeIncrements } from '../features/scoring/scoreDisplay.mjs'
 import RefereeScoreDisplay from './RefereeScoreDisplay.vue'
+import { MAX_RANKING_SIZE, rankingSize } from '../features/scoring/liveRanking.mjs'
+import LiveRanking from './LiveRanking.vue'
 import WaveformWidget from './WaveformWidget.vue'
 
 const store = useMatchStore()
 const competitionStore = useCompetitionStore()
 const GRID_SIZE = 20
+const WAVEFORM_WIDTH = 600
+const WAVEFORM_HEIGHT = 220
+const WAVEFORM_BOTTOM = 50
 const MIN_REF_CARD_W = 100
 const MIN_REF_CARD_H = 60
 const MIN_FONT_SCALE = 0.6
@@ -176,7 +209,9 @@ const defaultConfig = {
   opacity: 0.85,
   color: '#141414',
   displayMode: 'SPLIT',
-  fontScale: 1
+  fontScale: 1,
+  showRanking: false,
+  rankingSize: 10
 }
 const config = reactive({ ...defaultConfig })
 
@@ -186,6 +221,7 @@ const loadConfig = () => {
     try {
       const parsed = JSON.parse(saved)
       Object.assign(config, parsed)
+      config.rankingSize = rankingSize(config.rankingSize)
     } catch {
       // Ignore invalid persisted overlay config.
     }
@@ -196,6 +232,37 @@ watch(config, (newVal) => {
 })
 const resetStyle = () => Object.assign(config, defaultConfig)
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
+
+const setRankingSize = (event) => {
+  config.rankingSize = rankingSize(event.target.value)
+  event.target.value = config.rankingSize
+}
+
+const viewport = reactive({ width: window.innerWidth, height: window.innerHeight })
+const updateViewport = () => {
+  viewport.width = window.innerWidth
+  viewport.height = window.innerHeight
+}
+const rankingStyle = computed(() => {
+  const gutter = (viewport.width - WAVEFORM_WIDTH) / 2
+  const width = Math.min(viewport.width, clamp(gutter - 32, 250, 300))
+  const size = config.rankingSize
+  const headerAndGap = 48
+  const rowHeight = clamp(Math.floor((viewport.height - headerAndGap) / size), 1, 32)
+  const height = headerAndGap + size * rowHeight
+  const spaceAboveWaveform = viewport.height - WAVEFORM_HEIGHT - WAVEFORM_BOTTOM - 12
+  const pos = cardPositions.ranking ?? {
+    x: viewport.width - width - 20,
+    y: gutter < width + 32 ? clamp(spaceAboveWaveform - height, 0, 80) : 80
+  }
+  return {
+    position: 'absolute',
+    left: clamp(pos.x, 0, viewport.width - width) + 'px',
+    top: clamp(pos.y, 0, viewport.height - height) + 'px',
+    width: width + 'px',
+    '--row-height': rowHeight + 'px'
+  }
+})
 
 const cardStyle = computed(() => {
   const hex = config.color
@@ -300,7 +367,7 @@ let removeContextUpdateListener = () => {}
 let removeStatusUpdateListener = () => {}
 if (window.ftOverlay) {
   removeInitialDataListener = window.ftOverlay.onInitialData((data) => {
-    if (data.referees) store.referees = data.referees
+    for (const update of data.referees) store.updateScore(update)
     if (data.context) {
       store.currentContext = data.context
     }
@@ -414,11 +481,11 @@ const initCardPositions = () => {
     }
   })
   if (!cardPositions['waveform']) {
-    const initW = 600
-    const initH = 220
+    const initW = WAVEFORM_WIDTH
+    const initH = WAVEFORM_HEIGHT
     const screenW = window.innerWidth
     const screenH = window.innerHeight
-    cardPositions['waveform'] = { x: (screenW - initW) / 2, y: screenH - initH - 50, w: initW, h: initH }
+    cardPositions['waveform'] = { x: (screenW - initW) / 2, y: screenH - initH - WAVEFORM_BOTTOM, w: initW, h: initH }
   }
   if (!cardPositions['dock']) {
     const dockW = 380
@@ -455,6 +522,7 @@ onMounted(() => {
   loadConfig()
   initCardPositions()
   setupResizeObserver()
+  window.addEventListener('resize', updateViewport)
   window.addEventListener('mousemove', onDrag)
   window.addEventListener('mouseup', stopDrag)
 
@@ -463,6 +531,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   for (const key of Object.keys(realTimeData)) clearRealTimeScore(key)
+  window.removeEventListener('resize', updateViewport)
   window.removeEventListener('mousemove', onDrag)
   window.removeEventListener('mouseup', stopDrag)
   if (resizeObserver) resizeObserver.disconnect()
@@ -540,7 +609,7 @@ const startDrag = (e, key) => {
   isDragging = true
   draggingRefKey = key
   setIgnoreMouse(false)
-  const pos = cardPositions[key] || { x: 0, y: 0 }
+  const pos = key === 'ranking' ? target : (cardPositions[key] ?? { x: 0, y: 0 })
   dragOffset = { x: e.clientX - pos.x, y: e.clientY - pos.y }
 }
 
@@ -641,7 +710,10 @@ const requestScoreAction = (action) => window.ftOverlay?.scoreAction(action)
 .settings-panel { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); background: #252526; border: 1px solid #444; padding: 15px; border-radius: 8px; z-index: 10001; color: white; width: 280px; box-shadow: 0 5px 20px rgba(0,0,0,0.5); h4 { margin: 0 0 15px 0; text-align: center; color: #ccc; } .setting-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; label { font-size: 0.9rem; color: #aaa; } input[type=range] { width: 100px; } input[type=color] { border: none; width: 40px; height: 25px; padding: 0; background: none; } select { background: #333; color: white; border: 1px solid #555; padding: 2px 5px; border-radius: 4px; width: 140px; } span { width: 40px; text-align: right; font-size: 0.85rem; } } .setting-actions { display: flex; justify-content: space-between; margin-top: 15px; button { padding: 6px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 0.8rem; } .btn-reset-style { background: #555; color: white; } .btn-close-settings { background: #3498db; color: white; } } }
 
 .score-card { --score-font-scale: 1; color: white; border-left: 4px solid #3498db; padding: 10px; cursor: grab; user-select: none; display: flex; flex-direction: column; transition: background-color 0.2s, box-shadow 0.2s; position: relative; &:active { cursor: grabbing; border-color: #2ecc71; } }
-.score-card:not(.waveform-card) { }
+.score-card.ranking-card { padding: 0; z-index: 1100; }
+.settings-panel { max-height: calc(100vh - 65px); overflow-y: auto; }
+#overlay-ranking { width: 17px; height: 17px; accent-color: #3498db; cursor: pointer; }
+#ranking-size { width: 70px; padding: 2px 6px; background: #333; border: 1px solid #555; color: white; border-radius: 4px; }
 .waveform-card { resize: both; overflow: hidden; min-width: 200px; min-height: 100px; padding: 0; padding-left: 5px; transform: translateZ(0); backface-visibility: hidden; }
 .resize-handle-visual { position: absolute; bottom: 2px; right: 2px; width: 12px; height: 12px; border-right: 3px solid #666; border-bottom: 3px solid #666; pointer-events: none; opacity: 0.6; }
 
