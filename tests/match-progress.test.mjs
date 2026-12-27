@@ -208,23 +208,13 @@ test('inherits the latest devices without saving group bindings until they are e
     assert.equal(groups[2].referees[0].primaryDeviceId, '')
     assert.deepEqual(database.getCompetitionProgress(competition.id).refereeDefaults, edited)
 
-    run(
-      database,
-      `UPDATE competition_referee_defaults
-      SET source_stage_id = ?, source_group_name = 'Final', referees_json = ?
-      WHERE competition_id = ?`,
-      stageId,
-      JSON.stringify(group.referees),
-      competition.id
-    )
-    database.activateMatchSession(second, at, edited, true)
-    assert.equal(database.getCompetitionProgress(competition.id).refereeDefaultsPinned, true)
+    database.finishMatchSession(second, 'pause', at)
+    database.activateMatchSession(context('Bob'), at, group.referees, false)
     assert.deepEqual(
       database.getCompetitionProgress(competition.id).refereeDefaults,
       group.referees
     )
-    database.activateMatchSession(context('Bob'), at, edited, true)
-    assert.deepEqual(database.getCompetitionProgress(competition.id).refereeDefaults, edited)
+    assert.equal(database.listStages(competition.id)[0].groups[1].refereeBindingsCleared, true)
   } finally {
     database.close()
   }

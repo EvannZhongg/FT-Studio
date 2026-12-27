@@ -30,7 +30,6 @@ export interface CompetitionProgress {
   lastContext: AttemptContext | null
   attempts: GroupAttempt[]
   refereeDefaults?: CompetitionRefereeConfig[]
-  refereeDefaultsPinned?: true
 }
 
 export interface CompetitionStageConfig {

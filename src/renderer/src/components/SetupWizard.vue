@@ -904,9 +904,9 @@ const refreshBindingSlots = () => {
   const draft = groupBindingDrafts.get(groupBindingKey())
   const effectiveGroupBindings = draft?.devicesEdited ? draft.referees : group.referees
   if (effectiveGroupBindings.some(hasDeviceBinding)) previousGroupBindings = effectiveGroupBindings
-  const { refereeDefaults, refereeDefaultsPinned } = matchStore.competitionProgress
   const fallback =
-    (refereeDefaultsPinned ? refereeDefaults : (previousGroupBindings ?? refereeDefaults)) ??
+    previousGroupBindings ??
+    matchStore.competitionProgress.refereeDefaults ??
     stageDrafts.value
       .flatMap((stage) => stage.groups)
       .find((candidate) => candidate.referees.some(hasDeviceBinding))?.referees ??

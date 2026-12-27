@@ -53,7 +53,6 @@ export class MatchProgressRepository {
           referees,
           saveDeviceBindings
         )
-        const refereesJson = JSON.stringify(referees)
         if (
           referees.some(
             ({ primaryDeviceId, secondaryDeviceId }) => primaryDeviceId || secondaryDeviceId
@@ -64,19 +63,9 @@ export class MatchProgressRepository {
               `
             INSERT INTO competition_referee_defaults (competition_id, referees_json) VALUES (?, ?)
             ON CONFLICT(competition_id) DO UPDATE SET referees_json = excluded.referees_json
-            WHERE source_stage_id IS NULL OR (source_stage_id = ? AND source_group_name = ?)
           `
             )
-            .run(context.sourceKey, refereesJson, context.stageId, context.groupName)
-        } else if (saveDeviceBindings) {
-          database
-            .prepare(
-              `
-            UPDATE competition_referee_defaults SET referees_json = ?
-            WHERE competition_id = ? AND source_stage_id = ? AND source_group_name = ?
-          `
-            )
-            .run(refereesJson, context.sourceKey, context.stageId, context.groupName)
+            .run(context.sourceKey, JSON.stringify(referees))
         }
       }
       database.exec('COMMIT')
@@ -202,17 +191,14 @@ export class MatchProgressRepository {
       if (isLast) lastContext = { stageId, groupName, attemptNumber, contestantName: name }
     }
     const defaults = database
-      .prepare(
-        'SELECT referees_json, source_stage_id FROM competition_referee_defaults WHERE competition_id = ?'
-      )
-      .get(sourceKey) as { referees_json: string; source_stage_id: string | null } | undefined
+      .prepare('SELECT referees_json FROM competition_referee_defaults WHERE competition_id = ?')
+      .get(sourceKey) as { referees_json: string } | undefined
     return {
       lastContext,
       attempts,
       ...(defaults
         ? { refereeDefaults: JSON.parse(defaults.referees_json) as CompetitionRefereeConfig[] }
-        : {}),
-      ...(defaults?.source_stage_id ? { refereeDefaultsPinned: true as const } : {})
+        : {})
     }
   }
 

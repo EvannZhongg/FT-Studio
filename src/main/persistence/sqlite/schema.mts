@@ -4,9 +4,7 @@ export const DATABASE_APPLICATION_ID = 0x4654454e
 export const REFEREE_BINDING_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS competition_referee_defaults (
     competition_id TEXT PRIMARY KEY REFERENCES competitions(id) ON DELETE CASCADE,
-    referees_json TEXT NOT NULL,
-    source_stage_id TEXT REFERENCES stages(id) ON DELETE SET NULL,
-    source_group_name TEXT
+    referees_json TEXT NOT NULL
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS group_referee_bindings_cleared (
