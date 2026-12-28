@@ -10,7 +10,10 @@ import { LocalDatabase } from '../src/main/persistence/local-database.mts'
 import { createLiveRanking } from '../src/renderer/src/features/scoring/liveRanking.mjs'
 import { MatchSessionService } from '../src/main/match/match-session.mts'
 import {
+  canPlay,
   getRunContext,
+  needsReentry,
+  nextContestant,
   nextGroupOptions
 } from '../src/renderer/src/features/competitions/progress.mjs'
 import { createFreeModeStageInput } from '../src/renderer/src/features/competitions/stageDrafts.mjs'
@@ -21,6 +24,18 @@ import {
 } from '../src/renderer/src/features/competitions/refereeInheritance.mjs'
 
 const roots = []
+
+test('manual selection can revisit finished attempts without adding them to the queue', () => {
+  assert.equal(canPlay(undefined), false)
+  const players = ['active', 'completed', 'skipped', 'invalidated', 'pending'].map((status) => ({
+    name: status,
+    status
+  }))
+  assert.deepEqual(players.map(canPlay), [true, true, true, false, true])
+  assert.deepEqual(players.map(needsReentry), [true, true, false, false, false])
+  assert.equal(nextContestant(players, 'active').name, 'pending')
+  assert.equal(nextContestant(players.slice(0, 4), 'active'), undefined)
+})
 
 test('group advance offers unfinished groups in the current stage and attempt', () => {
   const attempts = [
@@ -188,16 +203,17 @@ test.afterEach(() => {
 function createScoringSession(database, updates, at) {
   return new MatchSessionService({
     requestWorker: async (method, params = {}) => ({
+      connectionId: params.connectionId,
       connections:
         method === 'device.connectMany'
           ? params.connections.map((connection) => ({ ...connection, status: 'connected' }))
           : []
     }),
     persistEvent: (event) => database.appendMatchScoreEvent(event),
+    saveBindings: (...args) => database.saveLiveBindings(...args),
     activateContext: (...args) => database.activateMatchSession(...args),
     finishContext: (...args) => database.finishMatchSession(...args),
     transitionContext: (...args) => database.transitionMatchSession(...args),
-    readScores: (attempt) => database.readMatchScores(attempt),
     resetScores: (...args) => database.resetMatchScores(...args),
     emitRefereeUpdate: (update) => updates.push(update),
     now: () => new Date(at)
@@ -589,11 +605,278 @@ test('resumes a skipped attempt explicitly and protects completed attempts', () 
   }
 })
 
+function countFor(session, totalPlus, totalMinus = 0, judge = 1) {
+  session.handleWorkerEvent({
+    event: 'device.counter',
+    eventId: randomUUID(),
+    payload: {
+      connectionId: `match-ref-${judge}-primary`,
+      eventType: 1,
+      totalPlus,
+      totalMinus,
+      deviceTimestampMs: 100
+    }
+  })
+}
+
+function switchTo(contestant_name, reentry, disposition = 'pause') {
+  return {
+    contestant_name,
+    group_name: group.name,
+    reentry,
+    disposition,
+    binding_version_id: null,
+    progress_mode: 'reset',
+    expected_media_key: null
+  }
+}
+
+test('live device changes commit group and defaults together without touching scores or progress', async () => {
+  const { database, context, competition } = createFixture()
+  const alice = context('Alice')
+  const session = createScoringSession(database, [], '2026-07-19T04:00:00.000Z')
+  const stored = () => database.listStages(competition.id)[0].groups[0].referees[0].primaryDeviceId
+  try {
+    await session.start({ ...alice, referees: group.referees })
+    await session.enter()
+    countFor(session, 12, 2)
+    const before = database.getCompetitionProgress(competition.id)
+    const input = session.getDeviceBindings()
+    input.referees[0].primaryDeviceId = 'usb:replacement'
+    run(
+      database,
+      `CREATE TRIGGER fail_binding BEFORE UPDATE ON competition_referee_defaults
+      BEGIN SELECT RAISE(ABORT, 'failed to save'); END`
+    )
+    await assert.rejects(session.updateDeviceBindings(input), {
+      code: 'MATCH_BINDINGS_SAVE_FAILED'
+    })
+    assert.equal(stored(), 'device-primary')
+    assert.equal(session.getDeviceBindings().referees[0].primaryDeviceId, 'device-primary')
+    assert.deepEqual(database.getCompetitionProgress(competition.id), before)
+    countFor(session, 13, 2)
+    run(database, 'DROP TRIGGER fail_binding')
+    await session.updateDeviceBindings(input)
+    database.close()
+    database.open()
+    assert.equal(stored(), 'usb:replacement')
+    const after = database.getCompetitionProgress(competition.id)
+    assert.equal(after.refereeDefaults[0].primaryDeviceId, 'usb:replacement')
+    assert.deepEqual(after.attempts, before.attempts)
+    assert.deepEqual(after.lastContext, before.lastContext)
+    assert.equal(database.readMatchScores(alice)[0].total, 11)
+    assert.equal(database.getReplay(competition.id, 'Final', 'Alice').events.length, 2)
+    assert.equal(all(database, 'SELECT * FROM match_session_transitions').length, 1)
+  } finally {
+    database.close()
+  }
+})
+
+test('manual reset rolls back all judges on failure and returns the committed scores on retry', async () => {
+  const { database, stageId, context } = createFixture()
+  const session = createScoringSession(database, [], '2026-07-19T04:00:00.000Z')
+  const alice = context('Alice')
+  const referees = [1, 2].map((index) => ({
+    ...group.referees[0],
+    index,
+    primaryDeviceId: 'device-' + index
+  }))
+  const totals = () =>
+    database
+      .readMatchScores(alice)
+      .map((s) => s.total)
+      .sort()
+  try {
+    database.updateStage(stageId, {
+      name: 'Main',
+      attempts: 1,
+      groups: [{ ...group, refCount: 2, referees }]
+    })
+    await session.start({ ...alice, referees })
+    await session.enter()
+    countFor(session, 7)
+    countFor(session, 5, 0, 2)
+    run(
+      database,
+      `CREATE TRIGGER reject_second_reset BEFORE INSERT ON score_events
+       WHEN NEW.device_id = 'manual-reset' AND EXISTS (
+         SELECT 1 FROM score_events WHERE device_id = 'manual-reset'
+       ) BEGIN SELECT RAISE(ABORT, 'reset blocked'); END`
+    )
+    await assert.rejects(session.reset(), /reset blocked/)
+    assert.deepEqual(totals(), [5, 7])
+    assert.deepEqual(
+      session.getLiveSnapshot().referees.map((r) => r.score.total),
+      [7, 5]
+    )
+    run(database, 'DROP TRIGGER reject_second_reset')
+    await session.reset()
+    assert.deepEqual(totals(), [0, 0])
+    assert.deepEqual(
+      session.getLiveSnapshot().referees.map((r) => r.score.total),
+      [0, 0]
+    )
+    assert.equal(database.getReplay(alice.sourceKey, 'Final', 'Alice').events.length, 4)
+  } finally {
+    database.close()
+  }
+})
+
+test('setup reentry waits for enter and restores or restarts only the chosen attempt', async () => {
+  const { database, stageId, context } = createFixture()
+  const at = '2026-07-19T04:00:00.000Z'
+  const session = createScoringSession(database, [], at)
+  const alice = context('Alice')
+  const other = { ...alice, attemptNumber: 2 }
+  const referees = [1, 2].map((index) => ({
+    ...group.referees[0],
+    index,
+    mode: 'DUAL',
+    primaryDeviceId: 'pri-' + index,
+    secondaryDeviceId: 'sec-' + index
+  }))
+  const enter = async (attempt, reentry) => {
+    await session.start({ ...attempt, referees, reentry })
+    await session.enter()
+  }
+  const stop = (action) => {
+    session.finishCurrent(action)
+    session.completeStop(true)
+  }
+  try {
+    database.updateStage(stageId, {
+      name: 'Main',
+      attempts: 2,
+      groups: [{ ...group, refCount: 2, referees }]
+    })
+    await enter(other)
+    countFor(session, 15)
+    stop('complete')
+    await enter(alice)
+    countFor(session, 7, 2)
+    countFor(session, 8, 1, 2)
+    stop('complete')
+    database.close()
+    database.open()
+
+    await session.start({ ...alice, referees, reentry: 'restart' })
+    stop('pause')
+    assert.equal(database.readMatchScores(alice).length, 2)
+    assert.throws(() => database.activateMatchSession(alice, at), /MATCH_STATE_CONFLICT/)
+    await enter(alice, 'resume')
+    assert.deepEqual(session.getLiveSnapshot().referees[0].score, {
+      plus: 7,
+      minus: 0,
+      total: 7,
+      penalty: 2
+    })
+    countFor(session, 3, 1)
+    assert.equal(database.getReport(alice.sourceKey).scores.Final.Alice[1].total, 10)
+    stop('pause')
+
+    await enter(alice, 'restart')
+    for (const { score } of session.getLiveSnapshot().referees) {
+      assert.deepEqual(score, { total: 0, plus: 0, minus: 0, penalty: 0 })
+    }
+    assert.deepEqual(
+      database.readMatchScores(alice).map((s) => s.total),
+      [0, 0]
+    )
+    assert.equal(database.readMatchScores(other)[0].total, 15)
+    countFor(session, 4)
+    assert.equal(database.getReport(alice.sourceKey).scores.Final.Alice[1].total, 4)
+    assert.deepEqual(
+      all(
+        database,
+        "SELECT from_status, reason FROM match_session_transitions WHERE reason IN ('resume','restart') ORDER BY rowid"
+      ),
+      [
+        { from_status: 'completed', reason: 'resume' },
+        { from_status: 'active', reason: 'restart' }
+      ]
+    )
+  } finally {
+    database.close()
+  }
+})
+
+test('live reentry keeps both contestants intact on failed restart and permits retry', async () => {
+  const { database, context, stageId } = createFixture()
+  const at = '2026-07-19T04:00:00.000Z'
+  const session = createScoringSession(database, [], at)
+  const alice = context('Alice')
+  const bob = context('Bob')
+  try {
+    await session.start({ ...alice, referees: group.referees })
+    await session.enter()
+    countFor(session, 9, 2)
+    await session.transitionContext(switchTo('Bob', undefined, 'complete'))
+    countFor(session, 5)
+    await assert.rejects(
+      session.transitionContext(switchTo('Alice', 'reset')),
+      /Invalid scoring reentry/
+    )
+    await session.transitionContext(switchTo('Alice', 'resume'))
+    assert.equal(session.getLiveSnapshot().referees[0].score.total, 7)
+    countFor(session, 1)
+    await session.transitionContext(switchTo('Bob', 'resume', 'complete'))
+    assert.equal(session.getLiveSnapshot().referees[0].score.total, 5)
+
+    run(
+      database,
+      `CREATE TRIGGER reject_reset BEFORE INSERT ON score_events
+      WHEN NEW.device_id = 'manual-reset' BEGIN SELECT RAISE(ABORT, 'reset failed'); END`
+    )
+    await assert.rejects(
+      session.transitionContext(switchTo('Alice', 'restart', 'complete')),
+      /reset failed/
+    )
+    assert.deepEqual(session.getLiveContext(), bob)
+    assert.equal(database.readMatchScores(alice)[0].total, 8)
+    const progress = database.getCompetitionProgress(alice.sourceKey)
+    assert.equal(progress.lastContext.contestantName, 'Bob')
+    assert.deepEqual(
+      progress.attempts[0].contestants.map((p) => p.status),
+      ['completed', 'active']
+    )
+    countFor(session, 2)
+    assert.equal(database.readMatchScores(bob)[0].total, 7)
+    run(database, 'DROP TRIGGER reject_reset')
+    await session.transitionContext(switchTo('Alice', 'restart', 'complete'))
+    assert.equal(session.getLiveSnapshot().referees[0].score.total, 0)
+    assert.equal(database.getReplay(alice.sourceKey, 'Final', 'Alice').events.length, 3)
+    assert.equal(database.getLiveRanking(alice).rows[0].scores[0].total, 0)
+    assert.equal(database.readMatchScores(bob)[0].total, 7)
+    assert.throws(() => database.completeStage(stageId), /STAGE_SESSIONS_INCOMPLETE/)
+    session.finishCurrent('complete')
+    database.completeStage(stageId)
+    assert.throws(
+      () => database.activateMatchSession(alice, at, group.referees, true, 'restart'),
+      /MATCH_STATE_CONFLICT/
+    )
+  } finally {
+    database.close()
+  }
+})
+
 test('invalidates a started session without mutating its score events', () => {
   const { database, context } = createFixture()
   try {
     database.activateMatchSession(context('Alice'), '2026-07-19T03:00:00.000Z')
     database.finishMatchSession(context('Alice'), 'invalidate', '2026-07-19T03:01:00.000Z')
+    for (const reentry of ['resume', 'restart']) {
+      assert.throws(
+        () =>
+          database.activateMatchSession(
+            context('Alice'),
+            '2026-07-19T03:02:00.000Z',
+            group.referees,
+            true,
+            reentry
+          ),
+        /MATCH_STATE_CONFLICT/
+      )
+    }
     assert.deepEqual(
       all(
         database,

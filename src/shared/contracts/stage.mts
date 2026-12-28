@@ -5,6 +5,7 @@ export type CompetitionStatus = 'draft' | 'active' | 'completed' | 'archived'
 export type StageStatus = 'draft' | 'active' | 'completed'
 
 export type AttemptStatus = 'pending' | 'active' | 'completed' | 'skipped' | 'invalidated'
+export type AttemptReentry = 'resume' | 'restart'
 export type AttemptExit = 'pause' | 'complete' | 'skip' | 'invalidate'
 
 export interface AttemptContext {

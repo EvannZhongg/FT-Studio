@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { mediaKey } from '../../../shared/media/media-contract.mts'
 import { useCompetitionStore } from './competitionStore'
 import { livePenaltyEnabled } from '../features/scoring/scoreDisplay.mjs'
 
@@ -34,11 +35,11 @@ export const useMatchStore = defineStore('match', {
   },
 
   actions: {
-    clearLocalState() {
+    clearLocalState({ keepProgress = false } = {}) {
       this.referees = {}
       this.currentContext = { groupName: '', contestantName: '' }
       this.activePlayback = null
-      this.competitionProgress = { lastContext: null, attempts: [] }
+      if (!keepProgress) this.competitionProgress = { lastContext: null, attempts: [] }
     },
 
     updateScore(payload) {
@@ -56,17 +57,23 @@ export const useMatchStore = defineStore('match', {
       }
     },
 
-    async transitionMatchContext(groupName, contestantName, binding, progressMode, disposition) {
+    async transitionMatchContext(
+      groupName,
+      contestantName,
+      binding,
+      progressMode,
+      disposition,
+      reentry
+    ) {
       if (!window.ftEngine?.match) throw new Error('LOCAL_MATCH_UNAVAILABLE')
       const result = await window.ftEngine.match.transitionContext({
         group_name: groupName,
         contestant_name: contestantName,
         binding_version_id: binding?.version_id || null,
         progress_mode: progressMode,
+        reentry,
         disposition,
-        expected_media_key: binding
-          ? `${binding.provider}:${binding.media_id}:${binding.segment}`
-          : null
+        expected_media_key: binding ? mediaKey(binding) : null
       })
       this.currentContext = { groupName: result.group_name, contestantName: result.contestant_name }
       this.activePlayback =
@@ -110,6 +117,7 @@ export const useMatchStore = defineStore('match', {
           groupName,
           contestantName,
           attemptNumber: competitionStore.activeAttemptNumber,
+          ...(config.reentry !== undefined ? { reentry: config.reentry } : {}),
           ...(typeof config.saveDeviceBindings === 'boolean'
             ? { saveDeviceBindings: config.saveDeviceBindings }
             : {}),
@@ -126,9 +134,40 @@ export const useMatchStore = defineStore('match', {
         this.matchActive = result.status.state === 'active'
       } catch (error) {
         console.error('Setup failed:', error)
-        if (this.matchStatus.state !== 'active') await this.stopMatch('pause')
+        if (this.matchStatus.state !== 'active')
+          await this.stopMatch('pause', { keepProgress: true })
         throw error
       }
+    },
+
+    async getDeviceBindings() {
+      return window.ftEngine.match.getDeviceBindings()
+    },
+
+    async reconnectDevice(revision, deviceId) {
+      await window.ftEngine.match.reconnectDevice({ revision, deviceId })
+    },
+
+    async updateDeviceBindings(revision, bindings) {
+      const group = useCompetitionStore().activeGroups.find(
+        ({ name }) => name === this.currentContext.groupName
+      )
+      const saved = await window.ftEngine.match.updateDeviceBindings({
+        revision,
+        referees: bindings.map((binding) => ({ ...binding }))
+      })
+      const referees = saved.referees.map((referee) => ({
+        ...referee,
+        primaryDeviceId: referee.primaryDeviceId || '',
+        secondaryDeviceId: referee.secondaryDeviceId || ''
+      }))
+      const assigned = referees.some((r) => r.primaryDeviceId || r.secondaryDeviceId)
+      if (group) {
+        group.referees = referees
+        group.refereeBindingsCleared = !assigned
+      }
+      if (assigned) this.competitionProgress.refereeDefaults = referees
+      return saved
     },
 
     async advanceGroup(input) {
@@ -146,7 +185,7 @@ export const useMatchStore = defineStore('match', {
       await window.ftEngine.match.reset(trigger)
     },
 
-    async stopMatch(action) {
+    async stopMatch(action, options) {
       if (finalizeMatchPromise) return finalizeMatchPromise
       const pending = (async () => {
         let completed = false
@@ -169,7 +208,7 @@ export const useMatchStore = defineStore('match', {
           if (completed) {
             this.matchActive = false
             if (!window.ftEngine?.match) this.matchStatus = initialMatchStatus()
-            this.clearLocalState()
+            this.clearLocalState(options)
           }
         }
       })().finally(() => {

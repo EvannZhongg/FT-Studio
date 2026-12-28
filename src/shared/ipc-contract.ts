@@ -1,4 +1,4 @@
-import type { AttemptExit, CompetitionProgress } from './contracts/stage.mts'
+import type { AttemptExit, AttemptReentry, CompetitionProgress } from './contracts/stage.mts'
 import type {
   ContextTransitionInput,
   ContextTransitionResult,
@@ -56,6 +56,9 @@ export const IPC_CHANNELS = {
     start: 'match:start',
     enter: 'match:enter',
     getStatus: 'match:get-status',
+    getDeviceBindings: 'match:get-device-bindings',
+    updateDeviceBindings: 'match:update-device-bindings',
+    reconnectDevice: 'match:reconnect-device',
     transitionContext: 'match:transition-context',
     advanceGroup: 'match:advance-group',
     beginPlayback: 'match:begin-playback',
@@ -216,6 +219,16 @@ export interface MatchRefereeBinding {
   secondaryDeviceId: string | null
 }
 
+export interface LiveDeviceBindings {
+  revision: number
+  referees: MatchRefereeBinding[]
+}
+
+export interface DeviceReconnectInput {
+  revision: number
+  deviceId: string
+}
+
 export interface MatchStartInput extends MatchAdvanceGroupInput {
   sourceKey: string
   stageId: string
@@ -226,6 +239,7 @@ export interface MatchStartInput extends MatchAdvanceGroupInput {
 export type MatchResetTrigger = 'button' | 'shortcut' | 'overlay'
 
 export interface MatchAdvanceGroupInput {
+  reentry?: AttemptReentry
   groupName: string
   contestantName: string
   referees: MatchRefereeBinding[]
@@ -362,6 +376,9 @@ export interface FtEngineApi {
       status: MatchStatusUpdate
     }>
     getStatus: () => Promise<MatchStatusUpdate>
+    getDeviceBindings: () => Promise<LiveDeviceBindings>
+    updateDeviceBindings: (input: LiveDeviceBindings) => Promise<LiveDeviceBindings>
+    reconnectDevice: (input: DeviceReconnectInput) => Promise<void>
     enter: () => Promise<MatchStatusUpdate>
     transitionContext: (input: ContextTransitionInput) => Promise<ContextTransitionResult>
     advanceGroup: (

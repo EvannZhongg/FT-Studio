@@ -40,10 +40,15 @@ function createFixture() {
       return workerImplementation(method, params)
     },
     persistEvent: (input) => persistenceImplementation(input),
-    activateContext: (context, occurredAt) =>
-      progress.push({ type: 'activate', context, occurredAt }),
-    transitionContext: (current, next, disposition, occurredAt) =>
-      transitionImplementation(current, next, disposition, occurredAt),
+    saveBindings: (context, referees) => progress.push({ type: 'bindings', context, referees }),
+    activateContext: (context, occurredAt) => {
+      progress.push({ type: 'activate', context, occurredAt })
+      return []
+    },
+    transitionContext: (current, next, disposition, occurredAt) => {
+      transitionImplementation(current, next, disposition, occurredAt)
+      return []
+    },
     finishContext: (context, type, occurredAt) => progress.push({ type, context, occurredAt }),
     validateContext: (...args) => contextImplementation(...args),
     replaceMediaBinding: (...args) => {
@@ -699,6 +704,258 @@ test('keeps a recovered device green when the retry returns an older failure', a
   await fixture.service.reconnectWorker()
   assert.equal(fixture.service.getStatus().worker, 'ready')
   assert.equal(fixture.updates.at(-1).status.sec, 'connected')
+})
+
+test('live replacement preserves both counters, counts during setup and retires the old route', async () => {
+  const fixture = createFixture()
+  const { service, workerCalls, events } = fixture
+  await service.start(startInput)
+  await service.enter()
+  const send = (connectionId, totalPlus, totalMinus, eventId) =>
+    service.handleWorkerEvent(
+      counterEvent({ eventId, payload: { connectionId, totalPlus, totalMinus } })
+    )
+  const primary = 'match-ref-1-primary'
+  const secondary = 'match-ref-1-secondary'
+  send(primary, 10, 1, 'a')
+  send(secondary, 3, 1, 'b')
+  const input = service.getDeviceBindings()
+  input.referees[0].primaryDeviceId = 'replacement'
+  const gate = Promise.withResolvers()
+  workerCalls.length = 0
+  fixture.setWorkerImplementation(async (method, params) => {
+    if (method === 'device.connectMany') {
+      await gate.promise
+      return defaultWorkerResult(method, params)
+    }
+    return params
+  })
+  const applying = service.updateDeviceBindings(input)
+  const next = workerCalls[0].params.connections[0].connectionId
+  assert.notEqual(next, primary)
+  assert.equal(workerCalls[0].params.connections.length, 1)
+  await assert.rejects(service.reset(), { code: 'MATCH_OPERATION_IN_PROGRESS' })
+  await assert.rejects(service.updateDeviceBindings(input), { code: 'MATCH_OPERATION_IN_PROGRESS' })
+  send(secondary, 4, 1, 'c')
+  send(primary, 12, 1, 'd')
+  send(next, 80, 8, 'staged')
+  gate.resolve()
+  const saved = await applying
+  assert.deepEqual(
+    workerCalls.map(({ method }) => method),
+    ['device.connectMany', 'device.reset', 'device.disconnect']
+  )
+  assert.equal(workerCalls[1].params.connectionId, next)
+  assert.equal(workerCalls[2].params.connectionId, primary)
+  assert.equal(saved.referees[0].primaryDeviceId, 'replacement')
+  assert.equal(service.getLiveContext().contestantName, 'Alice')
+  assert.deepEqual(service.getLiveSnapshot().referees[0].score, {
+    plus: 12,
+    minus: 4,
+    total: 8,
+    penalty: 2
+  })
+  send(primary, 16, 4, 'late')
+  service.handleWorkerEvent(
+    counterEvent({
+      eventId: 'reset-echo',
+      payload: { connectionId: next, eventType: 0, totalPlus: 0, totalMinus: 0 }
+    })
+  )
+  assert.equal(events.length, 4)
+  send(next, 2, 1, 'new')
+  send(secondary, 6, 1, 'continued')
+  assert.equal(events[4].event.deviceId, 'replacement')
+  assert.deepEqual(service.getLiveSnapshot().referees[0].score, {
+    plus: 14,
+    minus: 6,
+    total: 8,
+    penalty: 3
+  })
+  await assert.rejects(service.updateDeviceBindings(input), { code: 'MATCH_BINDINGS_STALE' })
+  assert.equal(fixture.progress.filter((p) => p.type === 'bindings').length, 1)
+})
+
+test('reassigns connected devices using only future deltas and reconnects one without resetting', async () => {
+  const { service, workerCalls, events } = createFixture()
+  await service.start(startInput)
+  await service.enter()
+  const send = (id, totalPlus) =>
+    service.handleWorkerEvent(
+      counterEvent({
+        eventId: 'sample-' + id,
+        payload: { totalPlus, totalMinus: 0 }
+      })
+    )
+  send(1, 7)
+  workerCalls.length = 0
+  const input = service.getDeviceBindings()
+  const judge = input.referees[0]
+  judge.secondaryDeviceId = judge.primaryDeviceId
+  await assert.rejects(service.updateDeviceBindings(input), { code: 'MATCH_CONFIG_INVALID' })
+  judge.primaryDeviceId = 'device-secondary'
+  const { revision } = await service.updateDeviceBindings(input)
+  assert.deepEqual(workerCalls, [])
+  send(2, 9)
+  assert.equal(events.at(-1).event.role, 'secondary')
+  assert.equal(events.at(-1).event.currentTotal, 5)
+  await service.reconnectDevice({ revision, deviceId: 'device-primary' })
+  assert.deepEqual(
+    workerCalls.map(({ method }) => method),
+    ['device.disconnect', 'device.connectMany']
+  )
+  assert.equal(workerCalls[1].params.connections.length, 1)
+  send(3, 10)
+  assert.equal(events.at(-1).event.currentTotal, 4)
+  const clear = service.getDeviceBindings()
+  clear.referees[0].secondaryDeviceId = null
+  await service.updateDeviceBindings(clear)
+  assert.equal(service.getLiveSnapshot().referees[0].status.sec, 'n/a')
+  send(4, 11)
+  assert.equal(service.getLiveSnapshot().referees[0].score.total, 4)
+})
+
+test('prevents double assignment across BLE and USB and transfers the physical reading', async () => {
+  const { service, workerCalls, events } = createFixture()
+  const primaryDeviceId = 'AA:BB:CC:DD:EE:FF'
+  const usb = 'usb:AABBCCDDEEFF'
+  await service.start({ ...startInput, referees: [{ ...startInput.referees[0], primaryDeviceId }] })
+  await service.enter()
+  service.handleWorkerEvent(counterEvent())
+  workerCalls.length = 0
+  const duplicate = service.getDeviceBindings()
+  duplicate.referees[0].secondaryDeviceId = usb
+  await assert.rejects(service.updateDeviceBindings(duplicate), { code: 'MATCH_CONFIG_INVALID' })
+  const input = service.getDeviceBindings()
+  input.referees[0].primaryDeviceId = usb
+  await service.updateDeviceBindings(input)
+  assert.deepEqual(
+    workerCalls.map(({ method }) => method),
+    ['device.connectMany', 'device.disconnect']
+  )
+  const { connectionId } = workerCalls[0].params.connections[0]
+  service.handleWorkerEvent(
+    counterEvent({ eventId: 'over-usb', payload: { connectionId, totalPlus: 6 } })
+  )
+  assert.equal(events.at(-1).event.currentTotal, 6)
+  assert.equal(events.at(-1).event.majorPenalty, 2)
+})
+
+test('delayed counts and reset echoes do not score a new contestant', async () => {
+  const { service, events } = createFixture()
+  await service.start(startInput)
+  await service.enter()
+  service.handleWorkerEvent(counterEvent())
+  await service.transitionContext({
+    group_name: 'Final',
+    contestant_name: 'Bob',
+    binding_version_id: null,
+    progress_mode: 'reset',
+    disposition: 'complete',
+    expected_media_key: null
+  })
+  const send = (deviceTimestampMs, totalPlus, eventType) =>
+    service.handleWorkerEvent(
+      counterEvent({
+        eventId: 'after-switch-' + deviceTimestampMs,
+        payload: { deviceTimestampMs, totalPlus, totalMinus: 0, eventType }
+      })
+    )
+  send(90, 3, 1)
+  send(110, 0, 0)
+  send(105, 6, 1)
+  assert.equal(events.length, 1)
+  assert.equal(service.getStatus().lastSavedAt, null)
+  send(120, 1, 1)
+  assert.equal(events.at(-1).contestantName, 'Bob')
+  assert.equal(events.at(-1).event.currentTotal, 1)
+})
+
+test('the counter clock can wrap around or restart after a disconnection', async () => {
+  const { service, events } = createFixture()
+  await service.start(startInput)
+  await service.enter()
+  const send = (deviceTimestampMs, totalPlus) =>
+    service.handleWorkerEvent(
+      counterEvent({
+        eventId: 'clock-' + deviceTimestampMs,
+        payload: { deviceTimestampMs, totalPlus, totalMinus: 0 }
+      })
+    )
+  send(0xfffffff0, 3)
+  send(40, 4)
+  send(0xfffffff8, 3)
+  for (const status of ['disconnected', 'connected']) {
+    service.handleWorkerEvent({
+      event: 'device.status',
+      payload: { connectionId: 'match-ref-1-primary', status }
+    })
+  }
+  send(10, 1)
+  assert.deepEqual(
+    events.map(({ event }) => event.currentTotal),
+    [3, 4, 5]
+  )
+})
+
+test('delayed packets cannot roll back the score after a transport change', async () => {
+  const { service, workerCalls, events } = createFixture()
+  const primaryDeviceId = 'AA:BB:CC:DD:EE:FF'
+  await service.start({ ...startInput, referees: [{ ...startInput.referees[0], primaryDeviceId }] })
+  await service.enter()
+  service.handleWorkerEvent(counterEvent())
+  const input = service.getDeviceBindings()
+  input.referees[0].primaryDeviceId = 'usb:AABBCCDDEEFF'
+  workerCalls.length = 0
+  await service.updateDeviceBindings(input)
+  const { connectionId } = workerCalls[0].params.connections[0]
+  const send = (deviceTimestampMs, totalPlus, totalMinus, eventType = 1) =>
+    service.handleWorkerEvent(
+      counterEvent({
+        eventId: 'usb-' + deviceTimestampMs,
+        payload: { connectionId, deviceTimestampMs, totalPlus, totalMinus, eventType }
+      })
+    )
+  send(90, 3, 1)
+  send(85, 0, 0, 0)
+  assert.equal(events.length, 1)
+  assert.equal(service.getLiveSnapshot().referees[0].score.total, 5)
+  send(110, 6, 2)
+  assert.equal(events.at(-1).event.currentTotal, 6)
+  assert.equal(events.at(-1).event.majorPenalty, 2)
+})
+
+test('failed live connection or initialization leaves original devices and scores in use', async () => {
+  const fixture = createFixture()
+  const { service, workerCalls } = fixture
+  await service.start(startInput)
+  await service.enter()
+  service.handleWorkerEvent(counterEvent())
+  const before = service.getLiveSnapshot()
+  const original = service.getDeviceBindings()
+  for (const failure of ['connect', 'reset', 'disconnect']) {
+    const input = service.getDeviceBindings()
+    input.referees[0].primaryDeviceId = 'replacement'
+    fixture.setWorkerImplementation((method, params) => {
+      if (method === 'device.connectMany') {
+        if (failure === 'connect') return { connections: [] }
+        return defaultWorkerResult(method, params)
+      }
+      if (method === 'device.reset') {
+        if (failure === 'reset') throw new Error('reset failed')
+        service.handleWorkerEvent({
+          event: 'device.status',
+          payload: { ...params, status: 'error' }
+        })
+      }
+      return params
+    })
+    await assert.rejects(service.updateDeviceBindings(input))
+    assert.equal(workerCalls.at(-1).method, 'device.disconnect')
+    assert.notEqual(workerCalls.at(-1).params.connectionId, 'match-ref-1-primary')
+    assert.deepEqual(service.getDeviceBindings(), original)
+    assert.deepEqual(service.getLiveSnapshot(), before)
+  }
 })
 
 test('rejects duplicate device bindings before connecting', async () => {

@@ -1,3 +1,4 @@
+import { counterIdentity } from '../../../shared/counter-identity.mts'
 import { customSettings, normalizeGroupSettings } from '../../../shared/group-settings.mts'
 import type {
   CompetitionConfig,
@@ -141,8 +142,9 @@ function normalizeGroup(value: unknown): CompetitionGroupConfig {
     refereeIndexes.add(normalized.index)
     for (const deviceId of [normalized.primaryDeviceId, normalized.secondaryDeviceId]) {
       if (!deviceId) continue
-      if (deviceIds.has(deviceId)) throw new Error('COMPETITION_CONFIG_INVALID')
-      deviceIds.add(deviceId)
+      const identity = counterIdentity(deviceId)
+      if (deviceIds.has(identity)) throw new Error('COMPETITION_CONFIG_INVALID')
+      deviceIds.add(identity)
     }
     return normalized
   })

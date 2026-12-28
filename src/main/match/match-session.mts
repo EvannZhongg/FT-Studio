@@ -14,9 +14,12 @@ import type {
   MatchScoreEventWrite,
   MatchScoreEventWriteResult
 } from '../persistence/local-database.mts'
-import type { AttemptExit } from '../../shared/contracts/stage.mts'
+import { counterIdentity, counterTransport } from '../../shared/counter-identity.mts'
+import type { AttemptExit, AttemptReentry } from '../../shared/contracts/stage.mts'
 import type { CompetitionRefereeConfig } from '../../shared/contracts/competition.mts'
 import type {
+  DeviceReconnectInput,
+  LiveDeviceBindings,
   MatchAdvanceGroupInput,
   MatchRefereeBinding,
   MatchResetTrigger,
@@ -60,12 +63,15 @@ interface RefereeRuntime {
 
 interface CounterReading {
   totals: CounterTotals
+  deviceTimestampMs?: number
   continuity: 'tracking' | 'interrupted' | 'needs-baseline'
 }
 
 const ZERO_COUNTERS: Readonly<CounterTotals> = { totalPlus: 0, totalMinus: 0 }
 type ResetReason = 'enter_match' | 'switch_contestant' | 'advance_group' | 'manual_reset'
 type RetryReason = 'manual_retry' | 'worker_restart'
+
+type SavedScore = RefereeScore & { index: number; savedAt: string }
 
 interface MatchSessionDependencies {
   requestWorker: (
@@ -74,28 +80,28 @@ interface MatchSessionDependencies {
     timeoutMs?: number
   ) => Promise<unknown>
   persistEvent: (input: MatchScoreEventWrite) => MatchScoreEventWriteResult
+  saveBindings?: (context: MatchPersistenceContext, referees: CompetitionRefereeConfig[]) => void
   activateContext?: (
     context: MatchPersistenceContext,
     occurredAt: string,
     referees: CompetitionRefereeConfig[],
-    saveDeviceBindings: boolean
-  ) => void
+    saveDeviceBindings: boolean,
+    reentry?: AttemptReentry
+  ) => SavedScore[]
   transitionContext?: (
     current: MatchPersistenceContext,
     next: MatchPersistenceContext,
     disposition: Exclude<AttemptExit, 'invalidate'>,
     occurredAt: string,
-    nextReferees?: CompetitionRefereeConfig[]
-  ) => void
+    nextReferees?: CompetitionRefereeConfig[],
+    reentry?: AttemptReentry
+  ) => SavedScore[]
   finishContext?: (
     context: MatchPersistenceContext,
     disposition: AttemptExit,
     occurredAt: string
   ) => void
-  readScores?: (
-    context: MatchPersistenceContext
-  ) => Array<RefereeScore & { index: number; savedAt: string }>
-  resetScores?: (context: MatchPersistenceContext, referees: number[], occurredAt: string) => void
+  resetScores?: (context: MatchPersistenceContext, occurredAt: string) => SavedScore[]
   validateContext?: (
     sourceKey: string,
     stageId: string,
@@ -168,7 +174,8 @@ export class MatchSessionService {
   private startOperationPending = false
   private readonly deviceStatusRevision = new Map<string, number>()
   private readonly counterReadings = new Map<string, CounterReading>()
-  private retryPending = false
+  private bindingsRevision = 0
+  private deviceOperationPending = false
 
   constructor(dependencies: MatchSessionDependencies) {
     this.dependencies = dependencies
@@ -258,7 +265,7 @@ export class MatchSessionService {
       this.log('match.connecting', {
         connections: requests.map(({ connectionId, deviceId }) => ({
           connectionId,
-          transport: deviceId.startsWith('usb:') || deviceId.startsWith('usbport:') ? 'USB' : 'BLE'
+          transport: counterTransport(deviceId)
         }))
       })
       const result = requests.length ? await this.connectConfigured(requests) : { connections: [] }
@@ -294,15 +301,16 @@ export class MatchSessionService {
     this.controlOperationPending = true
     try {
       const context = this.currentContext()
-      const scores = this.dependencies.readScores?.(context) ?? []
       await this.resetDeviceCounters('enter_match')
       this.assertCurrentOperation(operationVersion)
-      this.dependencies.activateContext?.(
-        context,
-        this.now().toISOString(),
-        referees,
-        saveDeviceBindings
-      )
+      const scores =
+        this.dependencies.activateContext?.(
+          context,
+          this.now().toISOString(),
+          referees,
+          saveDeviceBindings,
+          this.preparedMatch.reentry
+        ) ?? []
       this.preparedMatch = null
       this.state = 'active'
       this.restoreContext(scores)
@@ -332,7 +340,7 @@ export class MatchSessionService {
     this.deviceSession.clear()
     this.deviceStatusRevision.clear()
     this.counterReadings.clear()
-    this.retryPending = false
+    this.deviceOperationPending = false
     this.referees.clear()
     this.mediaSession.reset()
     this.controlOperationPending = false
@@ -355,6 +363,7 @@ export class MatchSessionService {
     if (this.state !== 'starting' && this.state !== 'active') return
     this.worker = 'error'
     this.errorCode = 'MATCH_WORKER_UNAVAILABLE'
+    this.deviceSession.invalidateStagedConnections()
     this.log('worker.unavailable', {}, 'warn')
     for (const { connectionId } of this.deviceSession.connectionRequests()) {
       this.recordDeviceStatus(connectionId, 'error', 'worker_unavailable')
@@ -362,11 +371,159 @@ export class MatchSessionService {
     this.publishStatus()
   }
 
-  async reconnectWorker(reason: RetryReason = 'manual_retry'): Promise<{ connections: unknown[] }> {
+  getDeviceBindings(): LiveDeviceBindings {
+    this.requireActive()
+    return {
+      revision: this.bindingsRevision,
+      referees: Array.from(this.referees.values(), ({ index, mode, name }) => ({
+        index,
+        mode,
+        name,
+        primaryDeviceId: this.deviceSession.deviceId(index, 'primary'),
+        secondaryDeviceId: this.deviceSession.deviceId(index, 'secondary')
+      }))
+    }
+  }
+
+  private assertBindingsCurrent(revision: number): void {
+    this.requireActive()
+    this.assertControlAvailable()
+    if (revision !== this.bindingsRevision)
+      throw new MatchSessionError('MATCH_BINDINGS_STALE', 'MATCH_BINDINGS_STALE')
+  }
+
+  async updateDeviceBindings(input: LiveDeviceBindings): Promise<LiveDeviceBindings> {
+    this.assertBindingsCurrent(input?.revision)
+    const context = this.currentContext()
+    const { referees } = validateStartInput({ ...context, referees: input.referees })
+    if (
+      referees.length !== this.referees.size ||
+      referees.some((binding, i) => {
+        const runtime = this.referees.get(binding.index)
+        return (
+          !runtime ||
+          runtime.name !== binding.name ||
+          runtime.mode !== binding.mode ||
+          input.referees[i].primaryDeviceId === undefined ||
+          input.referees[i].secondaryDeviceId === undefined ||
+          (binding.mode === 'SINGLE' && input.referees[i].secondaryDeviceId)
+        )
+      })
+    )
+      throw new MatchSessionError('MATCH_CONFIG_INVALID', 'Cannot change the referee layout')
+    if (referees.every((binding) => this.deviceSession.matchesBinding(binding)))
+      return this.getDeviceBindings()
+
+    const version = this.operationVersion
+    this.deviceOperationPending = true
+    try {
+      await this.deviceSession.replaceBindings(
+        referees,
+        (next) => {
+          this.assertCurrentOperation(version)
+          this.commitLiveBindings(referees, next)
+        },
+        (id, error) =>
+          this.log(
+            'device.disconnect_failed',
+            {
+              connectionId: id,
+              code: stableErrorCode(error, 'MATCH_DEVICE_DISCONNECT_FAILED')
+            },
+            'warn'
+          )
+      )
+      this.assertCurrentOperation(version)
+      for (const runtime of this.referees.values()) this.emitReferee(runtime)
+      this.updateWorkerStatusFromConnections()
+      this.log('device.bindings_changed', { connections: this.deviceSession.connectionRequests() })
+      return this.getDeviceBindings()
+    } finally {
+      if (version === this.operationVersion) this.deviceOperationPending = false
+    }
+  }
+
+  private commitLiveBindings(
+    referees: MatchRefereeBinding[],
+    next: ReadonlyMap<string, MatchDeviceConnection>
+  ): void {
+    if (!this.dependencies.saveBindings)
+      throw new MatchSessionError('MATCH_BINDINGS_SAVE_FAILED', 'MATCH_BINDINGS_SAVE_FAILED')
+    const statuses = new Map<string, string>()
+    for (const [id, target] of next) {
+      const previous = this.deviceSession.connectionFor(id)
+      const status = this.deviceStatus(id) ?? 'connected'
+      if (
+        previous &&
+        (previous.refereeIndex !== target.refereeIndex || previous.role !== target.role) &&
+        status !== 'connected'
+      ) {
+        throw new MatchSessionError(
+          'MATCH_DEVICE_CONNECTION_FAILED',
+          'MATCH_DEVICE_CONNECTION_FAILED'
+        )
+      }
+      statuses.set(id, status)
+    }
+    try {
+      this.dependencies.saveBindings(this.currentContext(), referees.map(toRefereeConfig))
+    } catch (error) {
+      this.log(
+        'device.bindings_save_failed',
+        { code: stableErrorCode(error, 'MATCH_BINDINGS_SAVE_FAILED') },
+        'error'
+      )
+      throw new MatchSessionError('MATCH_BINDINGS_SAVE_FAILED', 'MATCH_BINDINGS_SAVE_FAILED')
+    }
+    const retiredReadings = new Map<string, CounterReading>()
+    // Close the old slot's contribution at the instant of handoff. Keep physical
+    // readings for counters moving between slots, so only subsequent deltas count.
+    for (const { connectionId: id } of this.deviceSession.connectionRequests()) {
+      const old = this.deviceSession.connectionFor(id)!
+      const target = next.get(id)
+      if (old.refereeIndex !== target?.refereeIndex || old.role !== target?.role)
+        this.rebaseCounter(id, false)
+      if (!target) {
+        const reading = this.counterReadings.get(id)
+        if (reading) retiredReadings.set(counterIdentity(old.deviceId), reading)
+        this.counterReadings.delete(id)
+        this.deviceStatusRevision.delete(id)
+      }
+    }
+    for (const runtime of this.referees.values()) runtime.status = { pri: 'n/a', sec: 'n/a' }
+    for (const [id, target] of next) {
+      // Changing transport on one physical counter must not replay its totals.
+      const reading = retiredReadings.get(counterIdentity(target.deviceId))
+      if (reading) this.counterReadings.set(id, reading)
+      const runtime = this.referees.get(target.refereeIndex)!
+      runtime.status[target.role === 'primary' ? 'pri' : 'sec'] = statuses.get(id)!
+    }
+    this.bindingsRevision++
+  }
+
+  async reconnectDevice(input: DeviceReconnectInput): Promise<void> {
+    this.assertBindingsCurrent(input?.revision)
+    const request = this.deviceSession
+      .connectionRequests()
+      .find(({ deviceId }) => deviceId === input.deviceId)
+    if (!request) throw new MatchSessionError('MATCH_CONFIG_INVALID', 'Unknown device')
+    await this.reconnectWorker('manual_retry', request.connectionId)
+    if (this.deviceStatus(request.connectionId) !== 'connected')
+      throw new MatchSessionError(
+        'MATCH_DEVICE_CONNECTION_FAILED',
+        'MATCH_DEVICE_CONNECTION_FAILED'
+      )
+  }
+
+  async reconnectWorker(
+    reason: RetryReason = 'manual_retry',
+    forceId?: string
+  ): Promise<{ connections: unknown[] }> {
     if (!this.canRetryDevices()) return { connections: [] }
     this.assertControlAvailable()
     const operationVersion = this.operationVersion
     const requests = this.deviceSession.connectionRequests().filter(({ connectionId }) => {
+      if (forceId) return connectionId === forceId
       const status = this.deviceStatus(connectionId)
       return status === 'error' || status === 'disconnected'
     })
@@ -375,13 +532,18 @@ export class MatchSessionService {
       reason,
       connections: requests.map(({ connectionId }) => connectionId)
     })
-    this.retryPending = true
+    this.deviceOperationPending = true
     for (const { connectionId } of requests) {
       this.recordDeviceStatus(connectionId, 'connecting', reason)
     }
     this.updateWorkerStatusFromConnections()
 
     try {
+      if (forceId) {
+        await this.deviceSession.disconnect(forceId)
+        this.assertCurrentOperation(operationVersion)
+        this.recordDeviceStatus(forceId, 'connecting', reason)
+      }
       const result = await this.connectConfigured(requests, true)
       this.log('device.retry_finished', {
         reason,
@@ -407,7 +569,7 @@ export class MatchSessionService {
       throw error
     } finally {
       if (operationVersion === this.operationVersion) {
-        this.retryPending = false
+        this.deviceOperationPending = false
         this.updateWorkerStatusFromConnections()
       }
     }
@@ -416,6 +578,7 @@ export class MatchSessionService {
   async transitionContext(input: ContextTransitionInput): Promise<ContextTransitionResult> {
     const { group_name: groupName, contestant_name: contestantName } = input
     validateContext(groupName, contestantName)
+    validateReentry(input.reentry)
     if (
       (input.progress_mode !== 'continue' && input.progress_mode !== 'reset') ||
       !['pause', 'complete', 'skip'].includes(input.disposition) ||
@@ -462,16 +625,18 @@ export class MatchSessionService {
       )
       this.media = 'not_ready'
       this.publishStatus()
-      const scores = this.dependencies.readScores?.(next) ?? []
       await this.resetDeviceCounters('switch_contestant', { target: next })
       this.assertCurrentOperation(operationVersion)
       this.rebaseReferees()
-      this.dependencies.transitionContext?.(
-        current,
-        next,
-        input.disposition,
-        this.now().toISOString()
-      )
+      const scores =
+        this.dependencies.transitionContext?.(
+          current,
+          next,
+          input.disposition,
+          this.now().toISOString(),
+          undefined,
+          input.reentry
+        ) ?? []
       contextTransitioned = true
       this.groupName = groupName
       this.contestantName = contestantName
@@ -517,7 +682,8 @@ export class MatchSessionService {
       ...current,
       groupName: input?.groupName,
       contestantName: input?.contestantName,
-      referees: input?.referees
+      referees: input?.referees,
+      reentry: input?.reentry
     })
     if (groupName === current.groupName) {
       throw new MatchSessionError('MATCH_CONTEXT_INVALID', 'Select another group')
@@ -537,20 +703,21 @@ export class MatchSessionService {
     }
 
     const next = { ...current, groupName, contestantName }
-    const scores = this.dependencies.readScores?.(next) ?? []
     const operationVersion = this.operationVersion
     this.controlOperationPending = true
     try {
       await this.resetDeviceCounters('advance_group', { target: next })
       this.assertCurrentOperation(operationVersion)
       this.rebaseReferees()
-      this.dependencies.transitionContext?.(
-        current,
-        next,
-        'complete',
-        this.now().toISOString(),
-        referees.map(toRefereeConfig)
-      )
+      const scores =
+        this.dependencies.transitionContext?.(
+          current,
+          next,
+          'complete',
+          this.now().toISOString(),
+          referees.map(toRefereeConfig),
+          input.reentry
+        ) ?? []
       this.groupName = groupName
       this.contestantName = contestantName
       for (const referee of referees) this.referees.get(referee.index)!.name = referee.name
@@ -578,9 +745,11 @@ export class MatchSessionService {
       const result = await this.resetDeviceCounters('manual_reset', { trigger })
       this.assertCurrentOperation(operationVersion)
       this.rebaseReferees()
-      const context = this.currentContext()
-      this.dependencies.resetScores?.(context, [...this.referees.keys()], this.now().toISOString())
-      this.restoreScores(this.dependencies.readScores?.(context) ?? [])
+      const scores = this.dependencies.resetScores?.(
+        this.currentContext(),
+        this.now().toISOString()
+      )
+      this.restoreScores(scores ?? [])
       this.log('match.scores_reset', { trigger })
       this.publishStatus()
       return result
@@ -677,6 +846,9 @@ export class MatchSessionService {
     }
     const payload = message.payload
     const connectionId = stringValue(payload.connectionId)
+    if (message.event === 'device.status') {
+      this.deviceSession.observeStagedStatus(connectionId, stringValue(payload.status))
+    }
     const connection = this.deviceSession.connectionFor(connectionId)
     if (
       !connection ||
@@ -724,12 +896,24 @@ export class MatchSessionService {
     if (typeof message.eventId !== 'string') {
       throw new MatchSessionError('MATCH_EVENT_INVALID', 'Counter event id is invalid')
     }
-    if (!(totals.totalPlus >= 0 && totals.totalMinus >= 0)) {
+    if (!(totals.totalPlus >= 0 && totals.totalMinus >= 0 && deviceTimestampMs >= 0)) {
       throw new ScoringDomainError('Counter totals are invalid')
     }
     const reading = this.counterReadings.get(connectionId)
+    // Firmware uptime wraps at 32 bits. A reconnect can start a new clock.
+    if (
+      reading?.continuity === 'tracking' &&
+      reading.deviceTimestampMs !== undefined &&
+      (deviceTimestampMs - reading.deviceTimestampMs) >>> 0 > 0x7fffffff
+    )
+      return
     const current = runtime.scoring[connection.role]
     const previous = reading?.totals ?? ZERO_COUNTERS
+    // A reset echo advances the device clock without scoring a blank attempt.
+    if (zeroReported && !previous.totalPlus && !previous.totalMinus) {
+      this.counterReadings.set(connectionId, { totals, deviceTimestampMs, continuity: 'tracking' })
+      return
+    }
     const restarted =
       totals.totalPlus < previous.totalPlus || totals.totalMinus < previous.totalMinus
     const previousTotals = restarted ? ZERO_COUNTERS : previous
@@ -758,7 +942,7 @@ export class MatchSessionService {
     } else if (!this.persistCounterEvent(runtime, next, connectionId, connection, event)) {
       return
     }
-    this.counterReadings.set(connectionId, { totals, continuity: 'tracking' })
+    this.counterReadings.set(connectionId, { totals, deviceTimestampMs, continuity: 'tracking' })
     if (needsBaseline || reading?.continuity === 'interrupted') {
       this.log('counter.resumed', {
         connectionId,
@@ -871,13 +1055,14 @@ export class MatchSessionService {
     }
   }
 
-  private restoreContext(scores: Array<RefereeScore & { index: number; savedAt: string }>): void {
+  private restoreContext(scores: SavedScore[]): void {
+    this.bindingsRevision++
     // Invalidate the previous leaderboard before any new contestant totals are sent.
     this.notifier.context({ groupName: this.groupName, contestantName: this.contestantName })
     this.restoreScores(scores)
   }
 
-  private restoreScores(scores: Array<RefereeScore & { index: number; savedAt: string }>): void {
+  private restoreScores(scores: SavedScore[]): void {
     const byReferee = new Map(scores.map((score) => [score.index, score]))
     this.lastSavedAt = scores.reduce<string | null>(
       (latest, score) => (!latest || score.savedAt > latest ? score.savedAt : latest),
@@ -908,7 +1093,7 @@ export class MatchSessionService {
   }
 
   private assertControlAvailable(): void {
-    if (this.controlOperationPending || this.retryPending) {
+    if (this.controlOperationPending || this.deviceOperationPending) {
       throw new MatchSessionError('MATCH_OPERATION_IN_PROGRESS', 'A match control is in progress')
     }
   }
@@ -983,7 +1168,10 @@ export class MatchSessionService {
         connectedAtReset.has(connectionId) &&
         connectedAtReset.get(connectionId) === this.deviceStatusRevision.get(connectionId)
       if (resetOnSameConnection) {
-        this.counterReadings.delete(connectionId)
+        // A reset clears counts, not firmware uptime. Keep the cutoff for delayed packets.
+        const reading = this.counterReadings.get(connectionId)
+        if (reading?.continuity === 'tracking') reading.totals = ZERO_COUNTERS
+        else this.counterReadings.delete(connectionId)
         if (failures.size) this.rebaseCounter(connectionId)
       } else {
         this.counterReadings.set(connectionId, {
@@ -1121,7 +1309,7 @@ export class MatchSessionService {
     this.emitReferee(runtime)
   }
 
-  private rebaseCounter(connectionId: string): void {
+  private rebaseCounter(connectionId: string, publish = true): void {
     const device = this.deviceSession.connectionFor(connectionId)
     const runtime = device && this.referees.get(device.refereeIndex)
     if (!device || !runtime) return
@@ -1135,7 +1323,7 @@ export class MatchSessionService {
       penalty: score.penalty - scoring.score.penalty
     }
     runtime.scoring = scoring
-    this.emitReferee(runtime)
+    if (publish) this.emitReferee(runtime)
   }
 
   private emitReferee(runtime: RefereeRuntime): void {
@@ -1202,6 +1390,12 @@ function toRefereeConfig(binding: MatchRefereeBinding): CompetitionRefereeConfig
   }
 }
 
+function validateReentry(value: unknown): void {
+  if (value !== undefined && value !== 'resume' && value !== 'restart') {
+    throw new MatchSessionError('MATCH_CONTEXT_INVALID', 'Invalid scoring reentry choice')
+  }
+}
+
 function validateStartInput(input: MatchStartInput): MatchStartInput {
   if (!input || typeof input !== 'object') {
     throw new MatchSessionError('MATCH_CONFIG_INVALID', 'Match config is required')
@@ -1211,6 +1405,7 @@ function validateStartInput(input: MatchStartInput): MatchStartInput {
       throw new MatchSessionError('MATCH_CONFIG_INVALID', 'Match context is invalid')
     }
   }
+  validateReentry(input.reentry)
   if (!Array.isArray(input.referees) || input.referees.length > 32) {
     throw new MatchSessionError('MATCH_CONFIG_INVALID', 'Referees must be a bounded list')
   }
@@ -1246,10 +1441,11 @@ function validateStartInput(input: MatchStartInput): MatchStartInput {
     const secondaryDeviceId = value.mode === 'DUAL' ? optionalId(value.secondaryDeviceId) : null
     for (const deviceId of [primaryDeviceId, secondaryDeviceId]) {
       if (!deviceId) continue
-      if (deviceIds.has(deviceId)) {
+      const identity = counterIdentity(deviceId)
+      if (deviceIds.has(identity)) {
         throw new MatchSessionError('MATCH_CONFIG_INVALID', 'Device bindings must be unique')
       }
-      deviceIds.add(deviceId)
+      deviceIds.add(identity)
     }
     return {
       ...value,

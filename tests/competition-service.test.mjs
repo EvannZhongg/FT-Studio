@@ -159,6 +159,30 @@ test('scores a local competition and locks structure while allowing device rebin
   }
 })
 
+test('rejects the same counter bound via USB and BLE when saving a group', () => {
+  const { database, competitions } = createFixture()
+  try {
+    const created = competitions.create('Local Event', 'TOURNAMENT')
+    const referee = {
+      ...group.referees[0],
+      mode: 'DUAL',
+      primaryDeviceId: 'aa:bb:cc:dd:ee:ff',
+      secondaryDeviceId: 'usb:AABBCCDDEEFF'
+    }
+    assert.throws(
+      () =>
+        competitions.update(created.id, {
+          name: created.name,
+          mode: created.mode,
+          groups: [{ ...group, referees: [referee] }]
+        }),
+      /COMPETITION_CONFIG_INVALID/
+    )
+  } finally {
+    database.close()
+  }
+})
+
 test('rejects duplicate players and deletes a competition graph', () => {
   const { database, competitions } = createFixture()
   try {

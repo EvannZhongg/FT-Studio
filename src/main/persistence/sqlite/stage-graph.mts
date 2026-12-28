@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { counterTransport } from '../../../shared/counter-identity.mts'
 import { customSettings, normalizeGroupSettings } from '../../../shared/group-settings.mts'
 import type {
   CompetitionGroupConfig,
@@ -214,7 +215,6 @@ function writeDeviceBindings(
     ['secondary', referee.mode === 'DUAL' ? referee.secondaryDeviceId : '']
   ] as const) {
     if (!deviceId) continue
-    const transport = deviceId.startsWith('usb:') || deviceId.startsWith('usbport:') ? 'USB' : 'BLE'
     database
       .prepare(
         `
@@ -227,7 +227,7 @@ function writeDeviceBindings(
         refereeId,
         role,
         deviceId,
-        transport
+        counterTransport(deviceId)
       )
   }
 }

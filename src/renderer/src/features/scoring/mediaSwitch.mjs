@@ -1,18 +1,4 @@
-export const MEDIA_SWITCH_PHASES = Object.freeze([
-  'idle',
-  'checking_current_draft',
-  'choosing_target_binding',
-  'editing_target_binding',
-  'choosing_progress',
-  'confirming_completion',
-  'switching_context',
-  'loading_player',
-  'ready'
-])
-
-export function mediaKey(binding) {
-  return binding ? `${binding.provider}:${binding.media_id}:${binding.segment}` : null
-}
+import { mediaKey } from '../../../../shared/media/media-contract.mts'
 
 export function canContinueMediaPosition(activeBinding, targetBinding, mediaStatus) {
   return Boolean(
@@ -63,11 +49,7 @@ export function createSwitchOperationGate() {
       return true
     },
     cancel() {
-      sequence += 1
       activeToken = null
-    },
-    isActive() {
-      return activeToken !== null
     }
   }
 }

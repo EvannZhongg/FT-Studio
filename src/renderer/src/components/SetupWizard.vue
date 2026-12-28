@@ -71,7 +71,7 @@
           type="button"
           :disabled="stageHasUnfinished || saveBlocked"
           :title="stageHasUnfinished ? $t('msg_stage_complete_fail') : undefined"
-          @click="requestStageCompletion"
+          @click="showStageCompletion = true"
         >
           <Check :size="15" /> {{ $t('btn_complete_stage') }}
         </button>
@@ -196,15 +196,51 @@
     <div v-if="currentStep === 3" class="step-content">
       <div class="scan-bar">
         <h2>{{ $t('wiz_step_prefix') }} {{ form.mode === 'FREE' ? 2 : 3 }}: {{ $t('wiz_s3_title') }}</h2>
-        <div v-if="form.mode === 'TOURNAMENT'" class="run-context-selectors">
-          <label><span>{{ $t('wiz_target_stage') }}</span><select v-model="selectedStageIdToRun" @change="handleRunStageChange"><option v-for="stage in runnableStages" :key="stage.id" :value="stage.id">{{ stage.name }}</option></select></label>
-          <label><span>{{ $t('wiz_target_group') }}</span><select v-model="selectedGroupNameToRun" @change="refreshRunSelection"><option v-for="group in selectedStageToRun?.groups || []" :key="group.name" :value="group.name">{{ group.name }} ({{ group.refCount }} {{ $t('wiz_suffix_refs') }})</option></select></label>
-          <label><span>{{ $t('wiz_target_attempt') }}</span><select v-model.number="selectedAttemptToRun" @change="selectDefaultContestant()"><option v-for="attempt in attemptOptions" :key="attempt" :value="attempt">{{ $t('attempt_label', { number: attempt }) }}</option></select></label>
+        <div
+          v-if="form.mode === 'TOURNAMENT' || selectedContestants.length"
+          class="run-context-selectors"
+        >
+          <template v-if="form.mode === 'TOURNAMENT'">
+            <label>
+              <span>{{ $t('wiz_target_stage') }}</span>
+              <select v-model="selectedStageIdToRun" @change="handleRunStageChange">
+                <option v-for="stage in runnableStages" :key="stage.id" :value="stage.id">
+                  {{ stage.name }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>{{ $t('wiz_target_group') }}</span>
+              <select v-model="selectedGroupNameToRun" @change="refreshRunSelection">
+                <option
+                  v-for="group in selectedStageToRun?.groups || []"
+                  :key="group.name"
+                  :value="group.name"
+                >
+                  {{ group.name }} ({{ group.refCount }} {{ $t('wiz_suffix_refs') }})
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>{{ $t('wiz_target_attempt') }}</span>
+              <select v-model.number="selectedAttemptToRun" @change="selectDefaultContestant()">
+                <option v-for="attempt in attemptOptions" :key="attempt" :value="attempt">
+                  {{ $t('attempt_label', { number: attempt }) }}
+                </option>
+              </select>
+            </label>
+          </template>
           <label>
             <span>{{ $t('match_start_contestant') }}</span>
             <select v-model="selectedContestantNameToRun">
-              <option disabled value="">{{ $t('match_select_contestant') }}</option>
-              <option v-for="player in selectedContestants" :key="player.name" :value="player.name" :disabled="!canPlay(player)">
+              <option v-if="form.mode === 'FREE'" value="">{{ $t('match_add_contestant') }}</option>
+              <option v-else disabled value="">{{ $t('match_select_contestant') }}</option>
+              <option
+                v-for="player in selectedContestants"
+                :key="player.name"
+                :value="player.name"
+                :disabled="!canPlay(player)"
+              >
                 {{ player.name }} · {{ $t(`match_attempt_${player.status}`) }}
               </option>
             </select>
@@ -256,12 +292,6 @@
               <label>{{ $t('lbl_pri') }}</label>
               <select v-model="bind.primaryDeviceId" @change="rememberGroupBindings(true)">
                 <option value="">{{ $t('opt_select_default') }}</option>
-                <option
-                  v-if="bind.primaryDeviceId && !scannedAddresses.has(bind.primaryDeviceId)"
-                  :value="bind.primaryDeviceId"
-                >
-                  {{ bind.primaryDeviceId }}
-                </option>
                 <option v-for="d in getAvailableDevices(index, 'pri')" :key="d.address" :value="d.address">
                   {{ getDeviceDisplayName(d) }}
                 </option>
@@ -271,12 +301,6 @@
               <label>{{ $t('lbl_sec') }}</label>
               <select v-model="bind.secondaryDeviceId" @change="rememberGroupBindings(true)">
                 <option value="">{{ $t('opt_select_default') }}</option>
-                <option
-                  v-if="bind.secondaryDeviceId && !scannedAddresses.has(bind.secondaryDeviceId)"
-                  :value="bind.secondaryDeviceId"
-                >
-                  {{ bind.secondaryDeviceId }}
-                </option>
                 <option v-for="d in getAvailableDevices(index, 'sec')" :key="d.address" :value="d.address">
                   {{ getDeviceDisplayName(d) }}
                 </option>
@@ -287,17 +311,28 @@
       </div>
 
       <p v-if="setupError" class="setup-error" role="alert">{{ setupError }}</p>
-      <p v-else-if="form.mode === 'TOURNAMENT' && !selectedContestants.some(canPlay)" class="setup-notice" role="status">{{ $t('match_group_finished') }}</p>
+      <p
+        v-else-if="form.mode === 'TOURNAMENT' && !selectedContestants.some(isUnfinished)"
+        class="setup-notice"
+        role="status"
+      >
+        {{
+          $t(selectedContestants.some(canPlay) ? 'match_reentry_available' : 'match_group_finished')
+        }}
+      </p>
       <div class="actions">
         <button class="btn-secondary" @click="goToStep(form.mode === 'FREE' ? 1 : 2)">{{ $t('btn_back') }}</button>
-        <button class="btn-success" :disabled="!canStartMatch" @click="finishSetup">{{ $t(selectedRunContestant?.status === 'active' ? 'home_btn_continue' : 'btn_start') }}</button>
+        <button class="btn-success" :disabled="!canStartMatch" @click="finishSetup">
+          {{ $t(needsReentry(selectedRunContestant) ? 'match_reentry_title' : 'btn_start') }}
+        </button>
       </div>
     </div>
 
+    <AttemptReentryDialog ref="reentryDialog" />
     <AppDialog
       :open="showStageCompletion"
       :title="$t('btn_complete_stage')"
-      :message="$t('match_confirm_stage_completion')"
+      :message="stageCompletionMessage"
       :confirm-text="$t('btn_complete_stage')"
       :cancel-text="$t('btn_cancel')"
       :busy="isCompletingStage"
@@ -496,8 +531,20 @@ import {
   lockedRefereeGroups,
   restoreGroupSetting
 } from '../features/competitions/groupInheritance.mjs'
+import {
+  availableDevices,
+  getDeviceDisplayName,
+  includeBoundDevices
+} from '../features/competitions/deviceOptions.mjs'
 import { createBindingHistory } from '../features/competitions/refereeInheritance.mjs'
-import { canPlay, findGroupAttempt, getRunContext, isUnfinished, nextFreeContestantName } from '../features/competitions/progress.mjs'
+import {
+  canPlay,
+  findGroupAttempt,
+  getRunContext,
+  isUnfinished,
+  needsReentry,
+  nextFreeContestantName
+} from '../features/competitions/progress.mjs'
 import {
   clampAttempt,
   createFreeModeStageInput,
@@ -507,6 +554,7 @@ import {
 } from '../features/competitions/stageDrafts.mjs'
 import DialogShell from './DialogShell.vue'
 import AppDialog from './AppDialog.vue'
+import AttemptReentryDialog from './AttemptReentryDialog.vue'
 
 const { t } = useI18n()
 const emit = defineEmits(['cancel', 'finished'])
@@ -519,7 +567,6 @@ const isScanning = ref(false)
 const isRetryingWorker = ref(false)
 const workerRetryAvailable = ref(false)
 const scannedDevices = ref([])
-const scannedAddresses = computed(() => new Set(scannedDevices.value.map(({ address }) => address)))
 const form = reactive({ projectName: 'New Match', mode: 'FREE', refCount: 1 })
 const stageDrafts = ref([])
 const currentEditStage = ref(null)
@@ -528,6 +575,7 @@ const selectedStageIdToRun = ref('')
 const selectedGroupNameToRun = ref('')
 const selectedAttemptToRun = ref(1)
 const selectedContestantNameToRun = ref('')
+const reentryDialog = ref(null)
 const bindings = ref([])
 const bindingHistory = createBindingHistory()
 const isConnecting = ref(false)
@@ -592,9 +640,12 @@ const attemptOptions = computed(() => Array.from({ length: selectedStageToRun.va
 const selectedContestants = computed(() => findGroupAttempt(matchStore.competitionProgress, selectedStageIdToRun.value,
   selectedGroupNameToRun.value, selectedAttemptToRun.value)?.contestants || [])
 const selectedRunContestant = computed(() => selectedContestants.value.find(({ name }) => name === selectedContestantNameToRun.value))
-const canStartMatch = computed(() => Boolean(selectedStageToRun.value && selectedGroupToRun.value &&
-  (form.mode === 'FREE' || (selectedRunContestant.value && canPlay(selectedRunContestant.value)))) &&
-  !isConnecting.value && !isPreparing.value && !isCancelling.value)
+const canStartMatch = computed(() => {
+  if (!selectedGroupToRun.value || isConnecting.value || isPreparing.value || isCancelling.value)
+    return false
+  if (!selectedContestantNameToRun.value) return form.mode === 'FREE'
+  return canPlay(selectedRunContestant.value)
+})
 
 const goToStep = (step) => {
   setupError.value = ''
@@ -858,11 +909,14 @@ const handleStep2Next = async () => {
   }
 }
 
-const requestStageCompletion = () => {
-  if (currentStageAttempts.value.some(({ contestants }) => contestants.some(({ status }) => status === 'skipped'))) {
-    showStageCompletion.value = true
-  } else void completeCurrentStage()
-}
+const stageCompletionMessage = computed(() => {
+  const hasSkipped = currentStageAttempts.value.some(({ contestants }) =>
+    contestants.some(({ status }) => status === 'skipped')
+  )
+  return hasSkipped
+    ? t('match_confirm_stage_completion')
+    : t('match_confirm_stage_lock', { name: currentEditStage.value?.name })
+})
 
 const completeCurrentStage = async () => {
   if (!currentEditStage.value || stageHasUnfinished.value || saveBlocked.value) return
@@ -989,24 +1043,15 @@ const retryPlatformWorker = async () => {
   }
 }
 
-const getAvailableDevices = (currentIndex, currentType) => {
-  const used = new Set()
-  bindings.value.forEach((b, idx) => {
-    if (b.primaryDeviceId && (idx !== currentIndex || currentType !== 'pri')) used.add(b.primaryDeviceId)
-    if (b.mode === 'DUAL' && b.secondaryDeviceId && (idx !== currentIndex || currentType !== 'sec')) used.add(b.secondaryDeviceId)
-  })
-  return scannedDevices.value.filter(d => !used.has(d.address))
-}
-
-// 【新增】获取设备显示名称（带备注）
-const getDeviceDisplayName = (device) => {
-  const transport = device.transport ? `[${device.transport}] ` : ''
-  const suffix = device.transport === 'USB' && device.path ? device.path : device.address
-  if (device.remark) {
-    return `${transport}${device.remark} (${device.name})`
-  }
-  return `${transport}${device.name} (${suffix})`
-}
+const deviceOptions = computed(() =>
+  includeBoundDevices(
+    scannedDevices.value,
+    bindings.value,
+    settingsStore.appSettings.device_remarks
+  )
+)
+const getAvailableDevices = (index, type) =>
+  availableDevices(deviceOptions.value, bindings.value, index, type)
 
 // 【新增】打开备注管理弹窗
 const openAliasModal = () => {
@@ -1112,6 +1157,10 @@ const finishSetup = async () => {
   if (!canStartMatch.value) return
   const targetStageId = selectedStageToRun.value.id
   const groupName = selectedGroupToRun.value.name
+  const player = selectedRunContestant.value
+  const attemptNumber = selectedAttemptToRun.value
+  const reentry = await reentryDialog.value.choose(player, groupName, attemptNumber)
+  if (reentry === null || !canStartMatch.value || player !== selectedRunContestant.value) return
   const referees = bindings.value.map((binding) => ({ ...binding }))
   const saveDeviceBindings = bindingHistory.hasDeviceEdits(targetStageId, groupName)
   setupError.value = ''
@@ -1120,7 +1169,7 @@ const finishSetup = async () => {
   isConnecting.value = true
   showForceEntry.value = false
   try {
-    store.selectStage(targetStageId, selectedAttemptToRun.value)
+    store.selectStage(targetStageId, attemptNumber)
     let contestantName = selectedContestantNameToRun.value
     if (!contestantName && form.mode === 'FREE') {
       contestantName = nextFreeContestantName(selectedGroupToRun.value.players)
@@ -1129,7 +1178,13 @@ const finishSetup = async () => {
       selectDefaultContestant(contestantName)
     }
     if (connectionCancelled) return
-    await matchStore.startMatch({ groupName, contestantName, referees, saveDeviceBindings })
+    await matchStore.startMatch({
+      groupName,
+      contestantName,
+      referees,
+      saveDeviceBindings,
+      reentry
+    })
     if (connectionCancelled) return
     if (checkAllConnected()) await enterScoring()
     else showForceEntry.value = true
@@ -1166,7 +1221,7 @@ const cancelConnect = async () => {
   if (connectionBusy.value) return false
   connectionCancelled = true
   isCancelling.value = true
-  const result = await matchStore.stopMatch('pause')
+  const result = await matchStore.stopMatch('pause', { keepProgress: true })
   isCancelling.value = false
   if (result.sessionFinalized === false) {
     connectionCancelled = false

@@ -101,20 +101,12 @@ async function initializeDesktopApp({ icon }: DesktopBootstrapOptions): Promise<
       return platformWorkerManager.request(method, params, timeoutMs)
     },
     persistEvent: (input) => localData.requireDatabase().appendMatchScoreEvent(input),
-    activateContext: (context, occurredAt, referees, saveDeviceBindings) => {
-      localData
-        .requireDatabase()
-        .activateMatchSession(context, occurredAt, referees, saveDeviceBindings)
-    },
-    transitionContext: (current, next, disposition, occurredAt, nextReferees) => {
-      localData
-        .requireDatabase()
-        .transitionMatchSession(current, next, disposition, occurredAt, nextReferees)
-    },
+    saveBindings: (...args) => localData.requireDatabase().saveLiveBindings(...args),
+    activateContext: (...args) => localData.requireDatabase().activateMatchSession(...args),
+    transitionContext: (...args) => localData.requireDatabase().transitionMatchSession(...args),
     finishContext: (context, disposition, occurredAt) => {
       localData.requireDatabase().finishMatchSession(context, disposition, occurredAt)
     },
-    readScores: (context) => localData.requireDatabase().readMatchScores(context),
     resetScores: (...args) => localData.requireDatabase().resetMatchScores(...args),
     validateContext: (...args) => localData.getDatabase()?.hasMatchContext(...args) ?? false,
     replaceMediaBinding: (...args) => localData.getDatabase()?.replaceMediaBinding(...args) ?? null,

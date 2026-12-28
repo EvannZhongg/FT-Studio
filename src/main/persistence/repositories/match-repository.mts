@@ -68,7 +68,7 @@ export class MatchRepository {
         database.exec('ROLLBACK')
         return { status: 'context_missing' }
       }
-      const inserted = this.insertScoreEvent(database, {
+      const inserted = MatchRepository.insertScoreEvent(database, {
         ...input.event,
         matchSessionId: context.matchSessionId,
         refereeId: context.refereeId
@@ -79,29 +79,6 @@ export class MatchRepository {
       }
       database.exec('COMMIT')
       return { status: 'inserted' }
-    } catch (error) {
-      database.exec('ROLLBACK')
-      throw error
-    }
-  }
-
-  resetScores(match: MatchProgressContext, refereeIndexes: number[], occurredAt: string): void {
-    const database = this.connection.requireDatabase()
-    database.exec('BEGIN IMMEDIATE')
-    try {
-      for (const refereeIndex of refereeIndexes) {
-        const context = this.resolveContext(database, { ...match, refereeIndex })
-        if (!context) throw new Error('MATCH_STATE_CONFLICT')
-        if (!database.prepare(`SELECT 1 FROM score_events WHERE match_session_id = ? AND referee_id = ? LIMIT 1`)
-          .get(context.matchSessionId, context.refereeId)) continue
-        this.insertScoreEvent(database, {
-          eventId: randomUUID(), matchSessionId: context.matchSessionId, refereeId: context.refereeId,
-          connectionId: 'manual-reset', deviceId: 'manual-reset', role: 'primary', eventType: 0,
-          deviceTimestampMs: 0, receivedAt: occurredAt, systemTime: occurredAt,
-          totalPlus: 0, totalMinus: 0, currentTotal: 0, majorPenalty: 0
-        })
-      }
-      database.exec('COMMIT')
     } catch (error) {
       database.exec('ROLLBACK')
       throw error
@@ -286,7 +263,37 @@ export class MatchRepository {
     return row ?? null
   }
 
-  private insertScoreEvent(database: DatabaseSync, event: StoredScoreEvent): boolean {
+  // The caller owns the transaction, including any change of active contestant.
+  static appendResetEvents(
+    database: DatabaseSync,
+    matchSessionId: string,
+    occurredAt: string
+  ): void {
+    const judges = database
+      .prepare('SELECT DISTINCT referee_id FROM score_events WHERE match_session_id = ?')
+      .all(matchSessionId)
+    for (const judge of judges) {
+      const inserted = MatchRepository.insertScoreEvent(database, {
+        eventId: randomUUID(),
+        matchSessionId,
+        refereeId: String(judge.referee_id),
+        connectionId: 'manual-reset',
+        deviceId: 'manual-reset',
+        role: 'primary',
+        eventType: 0,
+        deviceTimestampMs: 0,
+        receivedAt: occurredAt,
+        systemTime: occurredAt,
+        totalPlus: 0,
+        totalMinus: 0,
+        currentTotal: 0,
+        majorPenalty: 0
+      })
+      if (!inserted) throw new Error('MATCH_RESET_FAILED')
+    }
+  }
+
+  private static insertScoreEvent(database: DatabaseSync, event: StoredScoreEvent): boolean {
     validateScoreEvent(event)
     if (!event.matchSessionId || !event.refereeId) throw new Error('MATCH_CONTEXT_INVALID')
     const existing = database

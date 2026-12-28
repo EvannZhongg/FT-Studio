@@ -2,6 +2,25 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { createServer } from 'vite'
+import {
+  availableDevices,
+  includeBoundDevices
+} from '../src/renderer/src/features/competitions/deviceOptions.mjs'
+
+test('device choices retain unadvertised counters and exclude occupied transports', () => {
+  const bindings = [
+    { mode: 'DUAL', primaryDeviceId: 'AA:BB:CC:DD:EE:FF', secondaryDeviceId: 'secondary' },
+    { mode: 'SINGLE', primaryDeviceId: null, secondaryDeviceId: null }
+  ]
+  const scan = [{ address: 'usb:AABBCCDDEEFF' }, { address: 'spare' }]
+  const choices = includeBoundDevices(scan, bindings, { secondary: 'Judge B' })
+  assert.equal(choices.at(-1).remark, 'Judge B')
+  const ids = (index, type) =>
+    availableDevices(choices, bindings, index, type).map((d) => d.address)
+  assert.deepEqual(ids(0, 'pri'), ['usb:AABBCCDDEEFF', 'spare', 'AA:BB:CC:DD:EE:FF'])
+  assert.deepEqual(ids(1, 'pri'), ['spare'])
+  assert.deepEqual(ids(0, 'sec'), ['spare', 'secondary'])
+})
 
 function createStoreServer() {
   return createServer({
@@ -170,6 +189,27 @@ test('starts a match with the context selected on the device binding page', asyn
       contestantName: 'Player 1'
     })
     assert.equal(store.matchActive, true)
+
+    const attempts = [
+      { groupName: 'Free Mode', contestants: [{ name: 'Player 1', status: 'completed' }] }
+    ]
+    store.competitionProgress = { attempts, lastContext: null }
+    window.ftEngine.match.stop = async () => ({ ok: true, sessionFinalized: true })
+    await store.stopMatch('pause', { keepProgress: true })
+    assert.deepEqual(store.competitionProgress.attempts, attempts)
+    await store.startMatch({ ...startInput, reentry: 'resume' })
+    assert.equal(startInput.reentry, 'resume')
+
+    let transition
+    window.ftEngine.match.transitionContext = async (input) => {
+      transition = input
+      return input
+    }
+    await store.transitionMatchContext('Free Mode', 'Player 2', null, 'reset', 'pause', 'restart')
+    assert.equal(transition.reentry, 'restart')
+    assert.equal(transition.disposition, 'pause')
+    await store.stopMatch('pause')
+    assert.deepEqual(store.competitionProgress.attempts, [])
   } finally {
     delete globalThis.window
     await vite.close()

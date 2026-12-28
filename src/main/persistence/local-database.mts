@@ -6,7 +6,7 @@ import type { CompetitionExportSnapshot } from '../application/exports/export-se
 import type { AppSettings } from '../application/settings/app-settings.mts'
 import type { CompetitionConfig, CompetitionListItem, CompetitionRefereeConfig } from '../../shared/contracts/competition.mts'
 import type { CompetitionStageConfig, StageConfigInput } from '../../shared/contracts/stage.mts'
-import type { AttemptExit } from '../../shared/contracts/stage.mts'
+import type { AttemptExit, AttemptReentry } from '../../shared/contracts/stage.mts'
 import type {
   MediaBinding,
   MediaBindingVersion,
@@ -176,13 +176,18 @@ export class LocalDatabase {
     return this.matches.appendScoreEvent(input)
   }
 
+  saveLiveBindings(context: MatchProgressContext, referees: CompetitionRefereeConfig[]): void {
+    this.matchProgress.saveLiveBindings(context, referees)
+  }
+
   activateMatchSession(
     context: MatchProgressContext,
     occurredAt: string,
     referees?: CompetitionRefereeConfig[],
-    saveDeviceBindings = true
-  ): void {
-    this.matchProgress.activate(context, occurredAt, referees, saveDeviceBindings)
+    saveDeviceBindings = true,
+    reentry?: AttemptReentry
+  ) {
+    return this.matchProgress.activate(context, occurredAt, referees, saveDeviceBindings, reentry)
   }
 
   transitionMatchSession(
@@ -190,12 +195,24 @@ export class LocalDatabase {
     next: MatchProgressContext,
     disposition: Exclude<AttemptExit, 'invalidate'>,
     occurredAt: string,
-    nextReferees?: CompetitionRefereeConfig[]
-  ): void {
-    this.matchProgress.transition(current, next, disposition, occurredAt, nextReferees)
+    nextReferees?: CompetitionRefereeConfig[],
+    reentry?: AttemptReentry
+  ) {
+    return this.matchProgress.transition(
+      current,
+      next,
+      disposition,
+      occurredAt,
+      nextReferees,
+      reentry
+    )
   }
 
-  finishMatchSession(context: MatchProgressContext, disposition: AttemptExit, occurredAt: string): void {
+  finishMatchSession(
+    context: MatchProgressContext,
+    disposition: AttemptExit,
+    occurredAt: string
+  ): void {
     this.matchProgress.finish(context, disposition, occurredAt)
   }
 
@@ -207,8 +224,8 @@ export class LocalDatabase {
     return this.matchProgress.readScores(context)
   }
 
-  resetMatchScores(context: MatchProgressContext, refereeIndexes: number[], occurredAt: string): void {
-    this.matches.resetScores(context, refereeIndexes, occurredAt)
+  resetMatchScores(context: MatchProgressContext, occurredAt: string) {
+    return this.matchProgress.resetScores(context, occurredAt)
   }
 
   replaceMediaBinding(

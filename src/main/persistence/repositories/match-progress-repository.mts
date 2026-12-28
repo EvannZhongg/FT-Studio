@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type {
   AttemptContext,
   AttemptExit,
+  AttemptReentry,
   AttemptStatus,
   CompetitionProgress,
   GroupAttempt
@@ -10,6 +11,7 @@ import type {
 import type { RefereeScore } from '../../domain/scoring.mts'
 import type { CompetitionRefereeConfig } from '../../../shared/contracts/competition.mts'
 import type { SqliteConnection } from '../sqlite/connection.mts'
+import { MatchRepository } from './match-repository.mts'
 import { saveGroupReferees } from '../sqlite/stage-graph.mts'
 
 export interface MatchProgressContext extends AttemptContext {
@@ -33,45 +35,87 @@ export class MatchProgressRepository {
     this.connection = connection
   }
 
+  private transaction<T>(run: (database: DatabaseSync) => T): T {
+    const database = this.connection.requireDatabase()
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const result = run(database)
+      database.exec('COMMIT')
+      return result
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private requireActiveSession(database: DatabaseSync, context: MatchProgressContext): SessionRow {
+    const session = this.requireSession(database, context)
+    if (
+      session.match_status !== 'active' ||
+      session.stage_status !== 'active' ||
+      session.competition_status !== 'active'
+    )
+      throw new Error('MATCH_STATE_CONFLICT')
+    return session
+  }
+
+  resetScores(context: MatchProgressContext, occurredAt: string) {
+    return this.transaction((database) => {
+      const { match_session_id } = this.requireActiveSession(database, context)
+      MatchRepository.appendResetEvents(database, match_session_id, occurredAt)
+      return this.sessionScores(database, match_session_id)
+    })
+  }
+
   activate(
     context: MatchProgressContext,
     occurredAt: string,
     referees?: CompetitionRefereeConfig[],
-    saveDeviceBindings = true
-  ): void {
-    const database = this.connection.requireDatabase()
-    database.exec('BEGIN IMMEDIATE')
-    try {
+    saveDeviceBindings = true,
+    reentry?: AttemptReentry
+  ) {
+    return this.transaction((database) => {
       const session = this.requireSession(database, context)
-      this.activateSession(database, session, occurredAt, 'start')
-      if (referees) {
-        saveGroupReferees(
-          database,
-          context.sourceKey,
-          context.stageId,
-          context.groupName,
-          referees,
-          saveDeviceBindings
-        )
-        if (
-          referees.some(
-            ({ primaryDeviceId, secondaryDeviceId }) => primaryDeviceId || secondaryDeviceId
-          )
-        ) {
-          database
-            .prepare(
-              `
-            INSERT INTO competition_referee_defaults (competition_id, referees_json) VALUES (?, ?)
-            ON CONFLICT(competition_id) DO UPDATE SET referees_json = excluded.referees_json
+      this.activateSession(database, session, occurredAt, 'start', reentry)
+      if (referees) this.writeBindings(database, context, referees, saveDeviceBindings)
+      return this.sessionScores(database, session.match_session_id)
+    })
+  }
+
+  saveLiveBindings(context: MatchProgressContext, referees: CompetitionRefereeConfig[]): void {
+    return this.transaction((database) => {
+      this.requireActiveSession(database, context)
+      this.writeBindings(database, context, referees, true)
+    })
+  }
+
+  private writeBindings(
+    database: DatabaseSync,
+    context: MatchProgressContext,
+    referees: CompetitionRefereeConfig[],
+    saveDeviceBindings: boolean
+  ): void {
+    saveGroupReferees(
+      database,
+      context.sourceKey,
+      context.stageId,
+      context.groupName,
+      referees,
+      saveDeviceBindings
+    )
+    if (
+      referees.some(
+        ({ primaryDeviceId, secondaryDeviceId }) => primaryDeviceId || secondaryDeviceId
+      )
+    ) {
+      database
+        .prepare(
           `
-            )
-            .run(context.sourceKey, JSON.stringify(referees))
-        }
-      }
-      database.exec('COMMIT')
-    } catch (error) {
-      database.exec('ROLLBACK')
-      throw error
+        INSERT INTO competition_referee_defaults (competition_id, referees_json) VALUES (?, ?)
+        ON CONFLICT(competition_id) DO UPDATE SET referees_json = excluded.referees_json
+      `
+        )
+        .run(context.sourceKey, JSON.stringify(referees))
     }
   }
 
@@ -80,11 +124,10 @@ export class MatchProgressRepository {
     next: MatchProgressContext,
     disposition: Exclude<AttemptExit, 'invalidate'>,
     occurredAt: string,
-    nextReferees?: CompetitionRefereeConfig[]
-  ): void {
-    const database = this.connection.requireDatabase()
-    database.exec('BEGIN IMMEDIATE')
-    try {
+    nextReferees?: CompetitionRefereeConfig[],
+    reentry?: AttemptReentry
+  ) {
+    return this.transaction((database) => {
       const currentSession = this.requireSession(database, current)
       const nextSession = this.requireSession(database, next)
       if (
@@ -130,24 +173,15 @@ export class MatchProgressRepository {
         )
       }
       this.finishSession(database, currentSession, disposition, occurredAt)
-      this.activateSession(database, nextSession, occurredAt, 'context_switch')
-      database.exec('COMMIT')
-    } catch (error) {
-      database.exec('ROLLBACK')
-      throw error
-    }
+      this.activateSession(database, nextSession, occurredAt, 'context_switch', reentry)
+      return this.sessionScores(database, nextSession.match_session_id)
+    })
   }
 
   finish(context: MatchProgressContext, disposition: AttemptExit, occurredAt: string): void {
-    const database = this.connection.requireDatabase()
-    database.exec('BEGIN IMMEDIATE')
-    try {
+    return this.transaction((database) => {
       this.finishSession(database, this.requireSession(database, context), disposition, occurredAt)
-      database.exec('COMMIT')
-    } catch (error) {
-      database.exec('ROLLBACK')
-      throw error
-    }
+    })
   }
 
   getProgress(sourceKey: string): CompetitionProgress {
@@ -207,6 +241,10 @@ export class MatchProgressRepository {
   ): Array<RefereeScore & { index: number; savedAt: string }> {
     const database = this.connection.requireDatabase()
     const session = this.requireSession(database, context)
+    return this.sessionScores(database, session.match_session_id)
+  }
+
+  private sessionScores(database: DatabaseSync, matchSessionId: string) {
     return database
       .prepare(
         `
@@ -218,19 +256,23 @@ export class MatchProgressRepository {
       WHERE e.latest = 1
     `
       )
-      .all(session.match_session_id) as unknown as Array<
-      RefereeScore & { index: number; savedAt: string }
-    >
+      .all(matchSessionId) as unknown as Array<RefereeScore & { index: number; savedAt: string }>
   }
 
   private activateSession(
     database: DatabaseSync,
     session: SessionRow,
     occurredAt: string,
-    reason: string
+    reason: string,
+    reentry?: AttemptReentry
   ): void {
+    const allowed =
+      reentry === undefined
+        ? ['pending', 'active', 'skipped'].includes(session.match_status)
+        : (reentry === 'resume' || reentry === 'restart') &&
+          ['active', 'completed'].includes(session.match_status)
     if (
-      !['pending', 'active', 'skipped'].includes(session.match_status) ||
+      !allowed ||
       ['completed', 'archived'].includes(session.competition_status) ||
       session.stage_status === 'completed'
     ) {
@@ -251,7 +293,10 @@ export class MatchProgressRepository {
         "UPDATE competitions SET status = 'active', updated_at = ?, resume_session_id = ? WHERE id = ?"
       )
       .run(occurredAt, session.match_session_id, session.competition_id)
-    if (session.match_status === 'active') return
+    if (reentry === 'restart') {
+      MatchRepository.appendResetEvents(database, session.match_session_id, occurredAt)
+    }
+    if (session.match_status === 'active' && !reentry) return
     database
       .prepare(
         `
@@ -269,7 +314,7 @@ export class MatchProgressRepository {
       session.match_session_id,
       session.match_status,
       'active',
-      reason,
+      reentry ?? reason,
       occurredAt
     )
   }

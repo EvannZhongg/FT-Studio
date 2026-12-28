@@ -20,6 +20,21 @@ export function registerMatchIpc(
     return matchSession.start(input)
   })
 
+  ipcMain.handle(IPC_CHANNELS.match.getDeviceBindings, (event) => {
+    context.assertMainSender(event)
+    return matchSession.getDeviceBindings()
+  })
+
+  ipcMain.handle(IPC_CHANNELS.match.updateDeviceBindings, (event, input) => {
+    context.assertMainSender(event)
+    return matchSession.updateDeviceBindings(input)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.match.reconnectDevice, (event, input) => {
+    context.assertMainSender(event)
+    return matchSession.reconnectDevice(input)
+  })
+
   ipcMain.handle(IPC_CHANNELS.match.transitionContext, async (event, input) => {
     context.assertMainSender(event)
     return matchSession.transitionContext(input)

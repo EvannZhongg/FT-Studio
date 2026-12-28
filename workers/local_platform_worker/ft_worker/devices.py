@@ -280,7 +280,7 @@ class SerialSession(_DeviceSession):
         self.serial.write(build_usb_frame(USB_CMD_IDENTIFY))
         self.serial.flush()
         payload = _read_usb_frame(self.serial, USB_RSP_IDENTIFY, 0.8)
-      stable_id, _name = parse_identify_payload(payload)
+      stable_id, self.device_name = parse_identify_payload(payload)
       if self.device_id.startswith("usb:") and stable_id != self.device_id:
         raise DeviceError("USB_DEVICE_NOT_FOUND", "USB identity changed")
     except DeviceError:
@@ -420,17 +420,24 @@ class DeviceService:
         if not self.adapter.is_supported_serial_port(port_info):
           continue
         port_path = str(port_info.device)
-        try:
-          device_id, name = await asyncio.to_thread(
-            _identify_serial, self.adapter, port_path, 0.35
-          )
-        except Exception:
-          device_id = build_usb_port_address(port_path)
-          name = str(
-            getattr(port_info, "description", None) or
-            getattr(port_info, "product", None) or
-            "USB Serial/JTAG"
-          )
+        # Never open a live scoring port a second time or advertise it under a fallback id.
+        active = next((session for session in self.sessions.values()
+                       if isinstance(session, SerialSession) and session.port_path == port_path
+                       and session.connected), None)
+        if active:
+          device_id, name = active.device_id, active.device_name
+        else:
+          try:
+            device_id, name = await asyncio.to_thread(
+              _identify_serial, self.adapter, port_path, 0.35
+            )
+          except Exception:
+            device_id = build_usb_port_address(port_path)
+            name = str(
+              getattr(port_info, "description", None) or
+              getattr(port_info, "product", None) or
+              "USB Serial/JTAG"
+            )
         self.usb_devices[device_id] = port_path
         devices.append({
           "name": name,

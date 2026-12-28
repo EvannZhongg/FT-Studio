@@ -3,10 +3,8 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
-  MEDIA_SWITCH_PHASES,
   canContinueMediaPosition,
   createSwitchOperationGate,
-  mediaKey,
   resolveTargetMediaInput
 } from '../src/renderer/src/features/scoring/mediaSwitch.mjs'
 
@@ -24,19 +22,20 @@ test('allows only one contestant switch operation until it completes or is cance
   assert.equal(gate.begin(), null)
   assert.equal(gate.isCurrent(first), true)
   assert.equal(gate.finish(first + 1), false)
-  assert.equal(gate.isActive(), true)
+  assert.equal(gate.isCurrent(first), true)
   assert.equal(gate.finish(first), true)
   const second = gate.begin()
   assert.ok(second > first)
+  assert.equal(gate.finish(first), false)
+  assert.equal(gate.isCurrent(second), true)
   gate.cancel()
   assert.equal(gate.isCurrent(second), false)
-  assert.equal(gate.isActive(), false)
+  assert.ok(gate.begin() > second)
 })
 
 test('allows continuity only for aligned YouTube playback with the full same media key', () => {
   const active = binding()
   const target = binding()
-  assert.equal(mediaKey(active), 'youtube:dQw4w9WgXcQ:')
   assert.equal(canContinueMediaPosition(active, target, 'aligned'), true)
   assert.equal(canContinueMediaPosition(active, target, 'stale'), false)
   assert.equal(
@@ -51,8 +50,6 @@ test('allows continuity only for aligned YouTube playback with the full same med
     ),
     false
   )
-  assert.deepEqual(MEDIA_SWITCH_PHASES.at(0), 'idle')
-  assert.deepEqual(MEDIA_SWITCH_PHASES.at(-1), 'ready')
 })
 
 test('inherits the active media when the next contestant link is left empty', () => {

@@ -1,3 +1,5 @@
+import type { AttemptReentry } from '../contracts/stage.mts'
+
 export type MediaProvider = 'youtube' | 'bilibili'
 
 export interface MediaLocator {
@@ -53,6 +55,7 @@ export interface MediaPlaybackSnapshot extends MediaLocator {
 }
 
 export interface ContextTransitionInput {
+  reentry?: AttemptReentry
   group_name: string
   contestant_name: string
   binding_version_id: string | null

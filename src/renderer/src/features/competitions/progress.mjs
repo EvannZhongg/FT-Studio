@@ -1,6 +1,11 @@
 export const isUnfinished = ({ status }) => status === 'pending' || status === 'active'
 
-export const canPlay = (contestant) => isUnfinished(contestant) || contestant.status === 'skipped'
+export const needsReentry = (player) =>
+  player?.status === 'active' || player?.status === 'completed'
+
+// Manual selection also permits corrections. Automatic advancement only uses isUnfinished.
+export const canPlay = (player) =>
+  needsReentry(player) || player?.status === 'pending' || player?.status === 'skipped'
 
 export function findGroupAttempt(progress, stageId, groupName, attemptNumber) {
   return progress.attempts.find(
@@ -15,9 +20,9 @@ function afterCurrent(items, index) {
   return [...items.slice(index + 1), ...items.slice(0, Math.max(0, index))]
 }
 
-export function nextContestant(contestants, name, predicate = isUnfinished) {
+export function nextContestant(contestants, name) {
   const index = contestants.findIndex((contestant) => contestant.name === name)
-  return afterCurrent(contestants, index).find(predicate)
+  return afterCurrent(contestants, index).find(isUnfinished)
 }
 
 export function nextGroupOptions(progress, stageId, groupName, attemptNumber) {

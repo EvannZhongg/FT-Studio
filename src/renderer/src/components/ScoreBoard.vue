@@ -100,6 +100,14 @@
         <Database :size="14" />
         {{ $t(`match_persistence_${store.matchStatus.persistence}`) }}
       </span>
+      <button
+        type="button"
+        class="manage-devices"
+        :disabled="interactionBusy"
+        @click="showDevices = true"
+      >
+        <Cable :size="15" /> {{ $t('wiz_s3_title') }}
+      </button>
       <span class="health-item" :class="store.matchStatus.worker">
         <Cpu :size="14" />
         {{ $t(`match_worker_${store.matchStatus.worker}`) }}
@@ -156,7 +164,7 @@
             :continuity-position-ms="store.activePlayback?.continuity_position_ms ?? null"
             :empty-text="$t('media_empty')"
             :open-text="$t('media_open_browser')"
-            @snapshot="handlePlaybackSnapshot"
+            @snapshot="store.syncMediaPlayback"
             @error="store.reportMediaPlayerError"
           />
           <button
@@ -303,6 +311,7 @@
     <DialogShell
       :open="showMediaSwitchDialog"
       :aria-label="$t('media_switch_title', { contestant: switchTarget })"
+      :close-on-escape="!savingMedia"
       width="520px"
       padding="0"
       variant="workbench"
@@ -582,6 +591,8 @@
         </div>
       </div>
     </DialogShell>
+    <AttemptReentryDialog ref="reentryDialog" />
+    <LiveDeviceDialog :open="showDevices" @close="showDevices = false" />
     <DialogShell :open="showSkipDialog" :aria-label="$t('match_skip_attempt')" width="380px" padding="0" variant="workbench" @close="showSkipDialog = false">
       <div class="modal-content">
         <h3>{{ $t('match_skip_attempt') }}</h3>
@@ -605,6 +616,7 @@ import { useI18n } from 'vue-i18n'
 import {
   ArrowLeft,
   Ban,
+  Cable,
   ChevronDown,
   Cpu,
   Database,
@@ -633,6 +645,8 @@ import MediaPlayer from './MediaPlayer.vue'
 import ScoreOverlayPanel from './ScoreOverlayPanel.vue'
 import ScoreDisplayModeSwitch from './ScoreDisplayModeSwitch.vue'
 import DialogShell from './DialogShell.vue'
+import AttemptReentryDialog from './AttemptReentryDialog.vue'
+import LiveDeviceDialog from './LiveDeviceDialog.vue'
 
 const props = defineProps({ exiting: Boolean, exitError: String })
 const emit = defineEmits(['finish'])
@@ -670,9 +684,11 @@ const isContextChanging = ref(false)
 const progressReady = ref(false)
 const appendingPlayer = ref(false)
 const resettingScore = ref(false)
+const showDevices = ref(false)
 const interactionBusy = computed(
   () =>
     props.exiting ||
+    showDevices.value ||
     isContextChanging.value ||
     appendingPlayer.value ||
     resettingScore.value ||
@@ -682,19 +698,17 @@ const isRetryingWorker = ref(false)
 const contextSwitchError = ref('')
 const showMediaSwitchDialog = ref(false)
 const showDraftLeaveDialog = ref(false)
-const switchTarget = ref('')
+const reentryDialog = ref(null)
 const pendingDraftTarget = ref(null)
-const switchDisposition = ref('pause')
 const pendingSwitch = ref(null)
-const targetBinding = ref(null)
+const switchTarget = computed(() => pendingSwitch.value?.target ?? '')
+const targetBinding = computed(() => pendingSwitch.value?.binding ?? null)
 const targetBindingChoice = ref('existing')
 const targetVideoUrl = ref('')
 const targetParsedMedia = ref(null)
 const targetParseError = ref('')
 const targetProgressMode = ref('reset')
-const switchPhase = ref('idle')
 const switchOperationGate = createSwitchOperationGate()
-let activeSwitchToken = null
 
 const retryPlatformWorker = async () => {
   if (isRetryingWorker.value) return
@@ -766,21 +780,7 @@ watch([targetBindingChoice, targetVideoUrl], () => {
   targetParsedMedia.value = targetBindingChoice.value === 'existing' ? targetBinding.value : null
   targetParseError.value = ''
   if (!canContinueTarget.value) targetProgressMode.value = 'reset'
-  if (showMediaSwitchDialog.value) {
-    switchPhase.value =
-      targetBindingChoice.value === 'update' ? 'editing_target_binding' : 'choosing_progress'
-  }
 })
-
-const handlePlaybackSnapshot = async (snapshot) => {
-  const status = await store.syncMediaPlayback(snapshot)
-  if (
-    status === 'aligned' &&
-    snapshot.playback_session_id === store.activePlayback?.playback_session_id
-  ) {
-    switchPhase.value = 'ready'
-  }
-}
 
 const saveVideoBinding = async () => {
   if (!store.currentContext.contestantName || !videoUrl.value) return false
@@ -949,13 +949,23 @@ const confirmSmartNext = async () => {
   await commitPendingSwitch()
 }
 
-const cancelPendingSwitch = () => {
+const finishSwitch = (token) => {
+  if (!switchOperationGate.finish(token)) return
   showResetDialog.value = false
+  showMediaSwitchDialog.value = false
   pendingSwitch.value = null
-  switchOperationGate.cancel()
-  activeSwitchToken = null
-  switchPhase.value = 'idle'
   isContextChanging.value = false
+}
+
+const cancelPendingSwitch = () => finishSwitch(pendingSwitch.value?.token)
+
+const reportSwitchError = (error) => {
+  contextSwitchError.value = String(error?.message).includes('MATCH_SKIP_HAS_SCORE')
+    ? t('match_skip_has_score')
+    : typeof error?.code === 'string'
+      ? error.code
+      : 'MATCH_CONTEXT_INVALID'
+  console.error('Switch match context failed:', error)
 }
 
 const finishAttempt = (action, continueSetup = false) => {
@@ -971,11 +981,24 @@ const advanceGroup = async () => {
   if (!target || interactionBusy.value) return
   const group = competitionStore.activeGroups.find(({ name }) => name === target.groupName)
   if (!group) return
+  const player = findGroupAttempt(
+    store.competitionProgress,
+    competitionStore.activeStageId,
+    target.groupName,
+    competitionStore.activeAttemptNumber
+  )?.contestants.find(({ name }) => name === target.contestantName)
+  if (!player) return
   const referees = resolveGroupBindings(group, store.competitionProgress.refereeDefaults)
   isContextChanging.value = true
   groupAdvanceError.value = ''
   try {
-    await store.advanceGroup({ ...target, referees })
+    const reentry = await reentryDialog.value.choose(
+      player,
+      target.groupName,
+      competitionStore.activeAttemptNumber
+    )
+    if (reentry === null || unmounted) return
+    await store.advanceGroup({ ...target, referees, reentry })
     showVideoWorkspace.value = false
     showAllDoneDialog.value = false
     await refreshProgress()
@@ -1011,56 +1034,57 @@ const requestContestantSwitch = async (name, disposition) => {
   const target = currentGroupPlayers.value.find((player) => player.name === name)
   if (interactionBusy.value || !target || !canPlay(target) || name === store.currentContext.contestantName) return false
   if (hasUnsavedVideoDraft()) {
-    switchPhase.value = 'checking_current_draft'
     pendingDraftTarget.value = { name, disposition }
     showDraftLeaveDialog.value = true
     return false
   }
   const token = switchOperationGate.begin()
   if (token === null) return false
-  activeSwitchToken = token
   isContextChanging.value = true
   try {
-    const binding = await store.getMediaBinding(store.currentContext.groupName, name)
+    const groupName = store.currentContext.groupName
+    const reentry = await reentryDialog.value.choose(
+      target,
+      groupName,
+      competitionStore.activeAttemptNumber
+    )
     if (!switchOperationGate.isCurrent(token)) return false
+    if (reentry === null) {
+      finishSwitch(token)
+      return false
+    }
+    const binding = await store.getMediaBinding(groupName, name)
+    if (!switchOperationGate.isCurrent(token)) return false
+    pendingSwitch.value = {
+      token,
+      target: name,
+      binding,
+      progressMode: 'reset',
+      disposition,
+      reentry
+    }
     if (!showVideoWorkspace.value) {
-      pendingSwitch.value = { target: name, binding, progressMode: 'reset', disposition }
       await openCompletionForPendingSwitch()
       return true
     }
-    switchPhase.value = 'choosing_target_binding'
-    switchTarget.value = name
-    switchDisposition.value = disposition
-    targetBinding.value = binding
     targetBindingChoice.value = binding ? 'existing' : 'update'
     targetVideoUrl.value = binding?.canonical_url || ''
     targetParsedMedia.value = binding
     targetParseError.value = ''
     targetProgressMode.value = 'reset'
     showMediaSwitchDialog.value = true
-    switchPhase.value = 'choosing_progress'
     return true
   } catch (error) {
-    contextSwitchError.value =
-      error && typeof error === 'object' && typeof error.code === 'string'
-        ? error.code
-        : 'MATCH_CONTEXT_INVALID'
-    console.error('Switch match context failed:', error)
-    isContextChanging.value = false
-    switchOperationGate.finish(token)
-    activeSwitchToken = null
-    switchPhase.value = 'idle'
+    if (switchOperationGate.isCurrent(token)) {
+      reportSwitchError(error)
+      finishSwitch(token)
+    }
     return false
   }
 }
 
 const cancelContestantSwitch = () => {
-  showMediaSwitchDialog.value = false
-  pendingSwitch.value = null
-  switchOperationGate.cancel()
-  activeSwitchToken = null
-  switchPhase.value = 'idle'
-  isContextChanging.value = false
+  if (!savingMedia.value) cancelPendingSwitch()
 }
 
 const parseTargetDraft = async () => {
@@ -1072,7 +1096,6 @@ const parseTargetDraft = async () => {
   try {
     targetParsedMedia.value = await store.parseMediaUrl(targetVideoUrl.value)
     targetParseError.value = ''
-    switchPhase.value = 'choosing_progress'
     return true
   } catch {
     targetParsedMedia.value = null
@@ -1085,7 +1108,6 @@ const openCompletionForPendingSwitch = async () => {
   if (pendingSwitch.value?.disposition !== 'complete' || settingsStore.appSettings.suppress_reset_confirm) {
     await commitPendingSwitch()
   } else {
-    switchPhase.value = 'confirming_completion'
     dontAskAgainTemp.value = false
     showResetDialog.value = true
   }
@@ -1093,7 +1115,7 @@ const openCompletionForPendingSwitch = async () => {
 
 const confirmTargetWithoutMedia = async () => {
   showMediaSwitchDialog.value = false
-  pendingSwitch.value = { target: switchTarget.value, binding: null, progressMode: 'reset', disposition: switchDisposition.value }
+  pendingSwitch.value.binding = null
   await openCompletionForPendingSwitch()
 }
 
@@ -1124,12 +1146,10 @@ const confirmTargetMedia = async () => {
     }
     showMediaSwitchDialog.value = false
     pendingSwitch.value = {
-      target: switchTarget.value,
+      ...pendingSwitch.value,
       binding,
-      progressMode: targetProgressMode.value,
-      disposition: switchDisposition.value
+      progressMode: targetProgressMode.value
     }
-    switchPhase.value = 'choosing_progress'
     await openCompletionForPendingSwitch()
   } finally {
     savingMedia.value = false
@@ -1138,50 +1158,29 @@ const confirmTargetMedia = async () => {
 
 const commitPendingSwitch = async () => {
   const pending = pendingSwitch.value
-  if (!pending) {
-    switchOperationGate.cancel()
-    activeSwitchToken = null
-    switchPhase.value = 'idle'
-    isContextChanging.value = false
-    return false
-  }
+  if (!pending) return false
   try {
-    switchPhase.value = 'switching_context'
     await store.transitionMatchContext(
       store.currentContext.groupName,
       pending.target,
       pending.binding,
       pending.progressMode,
-      pending.disposition
+      pending.disposition,
+      pending.reentry
     )
     await refreshProgress()
-    pendingSwitch.value = null
-    switchOperationGate.finish(activeSwitchToken)
-    activeSwitchToken = null
-    switchPhase.value =
-      store.activePlayback?.binding?.provider === 'youtube' ? 'loading_player' : 'ready'
-    isContextChanging.value = false
     return true
   } catch (error) {
-    contextSwitchError.value =
-      String(error?.message).includes('MATCH_SKIP_HAS_SCORE') ? t('match_skip_has_score') :
-      error && typeof error === 'object' && typeof error.code === 'string'
-        ? error.code
-        : 'MATCH_CONTEXT_INVALID'
-    console.error('Switch match context failed:', error)
-    pendingSwitch.value = null
-    switchOperationGate.finish(activeSwitchToken)
-    activeSwitchToken = null
-    switchPhase.value = 'idle'
-    isContextChanging.value = false
+    reportSwitchError(error)
     return false
+  } finally {
+    finishSwitch(pending.token)
   }
 }
 
 const cancelDraftLeave = () => {
   showDraftLeaveDialog.value = false
   pendingDraftTarget.value = null
-  switchPhase.value = 'idle'
 }
 
 const discardDraftAndContinueSwitch = async () => {
@@ -1419,6 +1418,23 @@ const confirmOverlay = async () => {
 }
 .health-item.error {
   color: #ef8888;
+}
+.manage-devices {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  background: var(--workbench-accent-soft);
+  border: 1px solid var(--workbench-accent);
+  color: var(--workbench-text);
+  border-radius: 5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.manage-devices:hover:not(:disabled) {
+  background: var(--workbench-surface-hover);
 }
 .health-retry {
   width: 26px;

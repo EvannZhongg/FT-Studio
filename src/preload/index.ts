@@ -44,6 +44,10 @@ const ftEngine = {
     enter: () => ipcRenderer.invoke(IPC_CHANNELS.match.enter),
     start: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.start, input),
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.match.getStatus),
+    getDeviceBindings: () => ipcRenderer.invoke(IPC_CHANNELS.match.getDeviceBindings),
+    updateDeviceBindings: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.match.updateDeviceBindings, input),
+    reconnectDevice: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.reconnectDevice, input),
     transitionContext: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.transitionContext, input),
     advanceGroup: (input) => ipcRenderer.invoke(IPC_CHANNELS.match.advanceGroup, input),
     beginPlayback: (bindingVersionId) =>

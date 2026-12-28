@@ -248,6 +248,12 @@ class DeviceServiceTests(unittest.TestCase):
 
       await service.connect("judge-2-primary", device["deviceId"])
       active_serial = adapter.serial_handles[-1]
+      opened = len(adapter.serial_handles)
+      refreshed = await service.scan(flush=True, remarks={device["deviceId"]: "Live"})
+      self.assertEqual(len(adapter.serial_handles), opened)
+      self.assertEqual(refreshed["devices"][0]["deviceId"], device["deviceId"])
+      self.assertEqual(refreshed["devices"][0]["remark"], "Live")
+      self.assertEqual(refreshed["devices"][0]["name"], device["name"])
       active_serial.inject_counter(struct.pack("<ibiiI", -1, -1, 2, 3, 5678))
       for _ in range(20):
         if any(event[0] == "device.counter" for event in emitted):
