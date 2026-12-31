@@ -168,7 +168,10 @@ Raw shows each referee's total, counts and major penalty. Its average uses the c
 | --- | --- |
 | Referee scaled score | Raw total ÷ that referee's group maximum × ratio; zero if the maximum is not positive |
 | Standard major penalty | Mode of the dual referees' major penalties; choose the largest value on a frequency tie |
-| Final score | Average of all configured referee scaled scores, minus standard penalty when enabled |
+| Completion (off by default) | For each referee with clicks, divide positive clicks by the sum of positive and negative clicks. Multiply the average rate by the completion weight. If nobody recorded clicks, the score is zero. |
+| Final score | Average scaled score across all configured referees + completion (if enabled) − standard penalty (if enabled) |
+
+Advanced Settings saves the completion switch and weight per competition. Completion affects only the scaled report and its CSV. An average rate of 80% with a weight of 10% adds 8 points.
 
 Missing results count as zero when scaling. Raw averages also use all configured referees rather than silently omitting missing ones. Negative results are possible.
 

@@ -56,8 +56,7 @@ test('averages all judges, updates prior scores when maxima change and follows r
   const report = scaledReportRows(
     group,
     { Final: { A: { 1: score(10, 1), 2: score(20, 2) }, B: live } },
-    80,
-    true
+    { scaleRatio: 80, includePenalty: true }
   )
   assert.deepEqual(
     rankContestants({ ...initial, penaltyEnabled: true }, live).map((row) => row.score),
@@ -247,7 +246,8 @@ test('incremental updates match a full report even across changing maxima, ties 
         ])
       )
       scores[current] = live
-      const full = scaledReportRows(group, { Final: scores }, group.scaleRatio, penaltyEnabled)
+      const options = { scaleRatio: group.scaleRatio, includePenalty: penaltyEnabled }
+      const full = scaledReportRows(group, { Final: scores }, options)
       const expected = full
         .map(({ player, finalScore }, j) => ({
           player,

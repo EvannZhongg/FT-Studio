@@ -386,6 +386,63 @@ test('generates raw and scaled report CSV with escaping and dual-referee penalti
   }
 })
 
+test('completion averages judge rates before weighting and changes the ranking', () => {
+  const group = {
+    name: 'Final',
+    players: ['Mixed', 'Clean', 'Example', 'Empty', 'Miss'],
+    refCount: 4,
+    referees: []
+  }
+  const score = (plus, minus) => ({ plus, minus, total: plus - minus, penalty: 0 })
+  const scores = {
+    Final: {
+      Mixed: { 1: score(80, 20), 2: score(1, 1), 3: score(0, 0) },
+      Clean: { 1: score(59, 0) },
+      Example: { 1: score(80, 20) },
+      Empty: { 1: score(0, 0) },
+      Miss: { 1: score(0, 2), 2: score(1, 0) }
+    }
+  }
+  const options = { scaleRatio: 70, includePenalty: false }
+  const plain = scaledReportRows(group, scores, options)
+  assert.equal(plain[0].player, 'Mixed')
+  assert.equal(plain[0].finalScore, 17.5)
+  const ranked = scaledReportRows(group, scores, { ...options, completionRatio: 10 })
+  const byName = Object.fromEntries(ranked.map((row) => [row.player, row]))
+  assert.equal(ranked[0].player, 'Clean')
+  assert.equal(byName.Example.completion, 8)
+  assert.equal(byName.Mixed.completion, 6.5)
+  assert.equal(byName.Mixed.finalScore, 24)
+  assert.equal(byName.Clean.completion, 10)
+  assert.equal(byName.Empty.completion, 0)
+  assert.equal(byName.Miss.completion, 5)
+})
+
+test('completion only adds a column to scaled CSV and validates its weight', () => {
+  const fixture = createFixture()
+  try {
+    seedScores(fixture)
+    const request = {
+      sourceKey: fixture.competition.id,
+      groupName: 'Final',
+      view: 'SCALED',
+      scaleRatio: 70,
+      includePenalty: true
+    }
+    const csv = (options) => strFromU8(fixture.exports.buildReport({ ...request, ...options }).data)
+    assert.doesNotMatch(csv({}), /Completion/)
+    const weighted = csv({ completionRatio: 12.5 })
+    assert.match(weighted, /Completion,Major Penalty,Final Score/)
+    assert.match(weighted, /1,"Alice, Jr",70\.00,70\.00,11\.46,2,79\.46/)
+    assert.equal(csv({ view: 'RAW', completionRatio: 10 }), csv({ view: 'RAW' }))
+    for (const completionRatio of [0, -1, 101, NaN, Infinity, '10', null]) {
+      assert.throws(() => csv({ completionRatio }), /EXPORT_REQUEST_INVALID/)
+    }
+  } finally {
+    fixture.database.close()
+  }
+})
+
 test('scaled reports break penalty ties upward and count missing dual scores as zero', () => {
   const group = {
     name: 'Final',
@@ -399,10 +456,12 @@ test('scaled reports break penalty ties upward and count missing dual scores as 
       Bob: { 1: { total: 10, penalty: 3 } }
     }
   }
-  const [alice, bob] = scaledReportRows(group, scores, 82.5, true)
+  const options = { scaleRatio: 82.5, includePenalty: true }
+  const [alice, bob] = scaledReportRows(group, scores, options)
   assert.equal(alice.finalScore, 51)
   assert.equal(bob.finalScore, 27.5)
-  assert.equal(scaledReportRows(group, scores, 82.5, false)[0].finalScore, 55)
+  const [unpenalized] = scaledReportRows(group, scores, { ...options, includePenalty: false })
+  assert.equal(unpenalized.finalScore, 55)
 })
 
 test('both CSV views use the latest saved score when two events have the same timestamp', () => {

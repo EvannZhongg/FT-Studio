@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { toRaw } from 'vue'
 
 const initialSettings = () => ({
   language: 'zh',
@@ -35,14 +36,16 @@ export const useSettingsStore = defineStore('settings', {
 
     async updateSetting(key, value) {
       const previous = this.appSettings[key]
-      this.appSettings[key] = value
+      // A report must only recompute its standings from saved preferences.
+      const optimistic = key !== 'project_preferences'
+      if (optimistic) this.appSettings[key] = value
       try {
         if (!window.ftEngine?.settings) throw new Error('LOCAL_SETTINGS_UNAVAILABLE')
         this.appSettings = await window.ftEngine.settings.set(key, value)
         this.errorCode = null
         return true
       } catch (error) {
-        this.appSettings[key] = previous
+        if (optimistic) this.appSettings[key] = previous
         this.errorCode = error instanceof Error ? error.message : 'SETTINGS_WRITE_FAILED'
         console.error('Failed to update setting:', error)
         return false
@@ -61,16 +64,17 @@ export const useSettingsStore = defineStore('settings', {
       return preferences[competitionId]?.[key] ?? defaultValue
     },
 
-    async updateProjectPreference(competitionId, key, value) {
-      if (!competitionId) return false
-      const preferences = { ...(this.appSettings.project_preferences || {}) }
-      preferences[competitionId] = { ...(preferences[competitionId] || {}), [key]: value }
+    async updateProjectPreferences(competitionId, changes) {
+      // The database stores every project's preferences in a single setting.
+      if (!competitionId || !this.loaded) return false
+      const preferences = { ...toRaw(this.appSettings.project_preferences) }
+      preferences[competitionId] = { ...preferences[competitionId], ...changes }
       return this.updateSetting('project_preferences', preferences)
     },
 
     async removeProjectPreferences(competitionId) {
       if (!this.appSettings.project_preferences?.[competitionId]) return true
-      const preferences = { ...this.appSettings.project_preferences }
+      const preferences = { ...toRaw(this.appSettings.project_preferences) }
       delete preferences[competitionId]
       return this.updateSetting('project_preferences', preferences)
     }

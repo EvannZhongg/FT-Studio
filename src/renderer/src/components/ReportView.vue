@@ -27,10 +27,10 @@
     <div class="main-content" v-if="currentGroup">
       <div class="top-bar">
         <div class="bar-left">
-          <button v-if="viewMode === 'SCALED'" class="btn-advanced" @click="showAdvancedModal = true">
+          <button v-if="viewMode === 'SCALED'" class="btn-advanced" @click="openAdvancedModal">
             ⚙️ {{ $t('rpt_btn_adv') || 'Advanced' }}
           </button>
-          <span v-if="viewMode === 'SCALED'" class="ratio-label">
+          <span v-if="viewMode === 'SCALED' && settingsStore.loaded" class="ratio-label">
             {{ $t('rpt_lbl_ratio') }} {{ scaleRatio }}%
           </span>
         </div>
@@ -42,7 +42,7 @@
 
           <button
             class="btn-export-csv"
-            :disabled="!hasGroupScores"
+            :disabled="!hasGroupScores || missingSettings"
             :title="$t('rpt_btn_csv')"
             @click="exportCSV"
           >
@@ -59,6 +59,9 @@
       <p v-if="exportError" class="report-error" role="status">{{ exportError }}</p>
 
       <p v-if="!hasGroupScores" class="report-status" role="status">{{ $t('rpt_no_scores') }}</p>
+      <p v-else-if="missingSettings" class="report-error" role="alert">
+        {{ $t('rpt_settings_unavailable') }}
+      </p>
       <div v-else-if="viewMode === 'SCALED'" class="table-container">
         <table class="striped-table">
           <thead>
@@ -68,7 +71,10 @@
               <th v-for="i in currentGroup.refCount" :key="i">
                 {{ getRefName(i) }}
               </th>
-              <th v-if="enablePenalty" class="th-penalty">
+              <th v-if="scoring.completionRatio !== undefined">
+                {{ $t('rpt_completion') }} ({{ scoring.completionRatio }}%)
+              </th>
+              <th v-if="scoring.includePenalty" class="th-penalty">
                  {{ $t('lbl_penalty') || 'Penalty' }}
               </th>
               <th>{{ $t('rpt_col_final') }}</th>
@@ -81,7 +87,8 @@
               <td v-for="(score, index) in row.scaledScores" :key="index">
                 {{ score.toFixed(2) }}
               </td>
-              <td v-if="enablePenalty" class="penalty-col">
+              <td v-if="scoring.completionRatio !== undefined">{{ row.completion.toFixed(2) }}</td>
+              <td v-if="scoring.includePenalty" class="penalty-col">
                 <span v-if="row.penalty > 0">-{{ row.penalty }}</span>
                  <span v-else class="dim">-</span>
               </td>
@@ -188,32 +195,64 @@
     </DialogShell>
 
     <DialogShell
-      :open="showAdvancedModal"
+      :open="!!draft"
       :aria-label="$t('rpt_title_adv')"
       width="400px"
       padding="0"
       variant="workbench"
+      initial-focus="#report-ratio"
       @close="closeAdvancedModal"
     >
-      <div class="modal-content advanced-modal">
+      <form
+        v-if="draft"
+        class="modal-content advanced-modal"
+        :inert="saving"
+        @submit.prevent="saveAdvancedSettings"
+      >
         <h3>{{ $t('rpt_title_adv') }}</h3>
         <div class="adv-row">
           <label for="report-ratio">{{ $t('rpt_lbl_ratio') }} (%)</label>
           <input
             id="report-ratio"
-            v-model.number="ratioInput"
+            v-model.number="draft.scaleRatio"
             type="number"
             min="1"
             max="100"
             step="any"
             required
           />
-          <small v-if="!isScaleRatio(ratioInput)" role="alert">{{ $t('rpt_ratio_invalid') }}</small>
+          <small v-if="!isScaleRatio(draft.scaleRatio)" role="alert">
+            {{ $t('rpt_ratio_invalid') }}
+          </small>
+        </div>
+
+        <div class="adv-row toggle-row">
+          <label>
+            <input v-model="draft.enableCompletion" type="checkbox" />
+            {{ $t('rpt_enable_completion') }}
+          </label>
+          <template v-if="draft.enableCompletion">
+            <label for="completion-ratio">{{ $t('rpt_completion_ratio') }} (%)</label>
+            <input
+              id="completion-ratio"
+              v-model.number="draft.completionRatio"
+              type="number"
+              min="1"
+              max="100"
+              step="any"
+              aria-describedby="completion-hint"
+              required
+            />
+            <small v-if="!isScaleRatio(draft.completionRatio)" role="alert">
+              {{ $t('rpt_ratio_invalid') }}
+            </small>
+            <small id="completion-hint">{{ $t('rpt_completion_hint') }}</small>
+          </template>
         </div>
 
         <div class="adv-row toggle-row">
           <label class="penalty-toggle">
-            <input type="checkbox" v-model="enablePenalty">
+            <input v-model="draft.includePenalty" type="checkbox" />
             <span class="penalty-label" @mouseenter="showPenaltyHint = true" @mouseleave="showPenaltyHint = false">
               {{ $t('rpt_lbl_show_penalty') }}
               <button
@@ -231,23 +270,23 @@
           </label>
         </div>
 
+        <small v-if="saveFailed" role="alert">{{ $t('settings_error') }}</small>
         <div class="modal-actions">
-          <button
-            class="btn-confirm"
-            :disabled="!isScaleRatio(ratioInput)"
-            @click="closeAdvancedModal"
-          >
+          <button type="button" class="btn-cancel" :disabled="saving" @click="closeAdvancedModal">
+            {{ $t('btn_cancel') }}
+          </button>
+          <button type="submit" class="btn-confirm" :disabled="saving || !validDraft">
             {{ $t('btn_confirm') }}
           </button>
         </div>
-      </div>
+      </form>
     </DialogShell>
 
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useReplayStore } from '../stores/replayStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useI18n } from 'vue-i18n'
@@ -275,21 +314,34 @@ const hasGroupScores = computed(() =>
   Boolean(Object.keys(scoresData.value[currentGroupName.value] ?? {}).length)
 )
 const viewMode = ref('SCALED')
-const groupRatio = computed(
-  () => currentGroup.value?.scaleRatio ?? DEFAULT_GROUP_SETTINGS.scaleRatio
-)
-const ratioInput = ref(groupRatio.value)
-const scaleRatio = computed(() =>
-  isScaleRatio(ratioInput.value) ? ratioInput.value : groupRatio.value
-)
-watch(currentGroup, () => {
-  ratioInput.value = groupRatio.value
-})
-
+const missingSettings = computed(() => viewMode.value === 'SCALED' && !settingsStore.loaded)
 // 高级设置状态
-const showAdvancedModal = ref(false)
-const enablePenalty = ref(true)
+const scaleRatio = ref(DEFAULT_GROUP_SETTINGS.scaleRatio)
+const preference = (key, fallback) =>
+  settingsStore.getProjectPreference(props.projectDir, key, fallback)
+const completionRatio = computed(() => {
+  const ratio = preference('completion_ratio')
+  return isScaleRatio(ratio) ? ratio : 10
+})
+const scoring = computed(() => ({
+  scaleRatio: scaleRatio.value,
+  includePenalty: preference('show_penalty', true),
+  completionRatio: preference('enable_completion', false) ? completionRatio.value : undefined
+}))
+const draft = ref(null)
+const validDraft = computed(
+  () =>
+    draft.value &&
+    isScaleRatio(draft.value.scaleRatio) &&
+    (!draft.value.enableCompletion || isScaleRatio(draft.value.completionRatio))
+)
+const saving = ref(false)
+const saveFailed = ref(false)
 const showPenaltyHint = ref(false)
+watch(currentGroup, (group) => {
+  scaleRatio.value = group?.scaleRatio ?? DEFAULT_GROUP_SETTINGS.scaleRatio
+  draft.value = null
+})
 
 // 导出相关状态
 const selectedPlayers = ref([])
@@ -343,32 +395,49 @@ watch(selectedStageId, async (stageId, _, onCleanup) => {
   if (!currentGroup.value) currentGroupName.value = groups.value[0]?.name ?? ''
 })
 
-onMounted(async () => {
-  await settingsStore.fetchSettings()
-
-  const savedPenaltyPref = settingsStore.getProjectPreference(props.projectDir, 'show_penalty', undefined)
-  enablePenalty.value = savedPenaltyPref ?? true
-  if (props.projectDir && savedPenaltyPref === undefined) {
-    await settingsStore.updateProjectPreference(props.projectDir, 'show_penalty', true)
+const openAdvancedModal = async () => {
+  if (!settingsStore.loaded) {
+    const group = currentGroup.value
+    await settingsStore.fetchSettings()
+    if (!settingsStore.loaded || currentGroup.value !== group || viewMode.value !== 'SCALED') return
   }
-})
-
-watch(
-  () => enablePenalty.value,
-  async (value) => {
-    if (!props.projectDir) return
-    await settingsStore.updateProjectPreference(props.projectDir, 'show_penalty', !!value)
+  saveFailed.value = false
+  draft.value = {
+    scaleRatio: scaleRatio.value,
+    includePenalty: scoring.value.includePenalty,
+    enableCompletion: scoring.value.completionRatio !== undefined,
+    completionRatio: completionRatio.value
   }
-)
+}
 
 const togglePenaltyHint = () => {
   showPenaltyHint.value = !showPenaltyHint.value
 }
 
 const closeAdvancedModal = () => {
-  ratioInput.value = scaleRatio.value
-  showAdvancedModal.value = false
+  if (saving.value) return
+  draft.value = null
   showPenaltyHint.value = false
+}
+
+const saveAdvancedSettings = async () => {
+  if (saving.value || !validDraft.value) return
+  const settings = draft.value
+  saving.value = true
+  const saved = await settingsStore.updateProjectPreferences(props.projectDir, {
+    show_penalty: settings.includePenalty,
+    enable_completion: settings.enableCompletion,
+    completion_ratio: isScaleRatio(settings.completionRatio)
+      ? settings.completionRatio
+      : completionRatio.value
+  })
+  saving.value = false
+  if (settings !== draft.value) return
+  saveFailed.value = !saved
+  if (saved) {
+    scaleRatio.value = settings.scaleRatio
+    closeAdvancedModal()
+  }
 }
 
 // --- 获取裁判名称 ---
@@ -387,7 +456,7 @@ const rawRows = computed(() =>
 )
 const sortedScaledRows = computed(() =>
   currentGroup.value
-    ? scaledReportRows(currentGroup.value, scoresData.value, scaleRatio.value, enablePenalty.value)
+    ? scaledReportRows(currentGroup.value, scoresData.value, scoring.value)
     : []
 )
 
@@ -443,11 +512,8 @@ const exportCSV = async () => {
     props.projectDir,
     selectedStageId.value,
     group.name,
-    {
-    view: viewMode.value,
-    scaleRatio: scaleRatio.value,
-    includePenalty: enablePenalty.value
-  })
+    { view: viewMode.value, ...scoring.value }
+  )
   if (currentGroup.value === group && result.status === 'error')
     exportError.value = t('rpt_msg_fail')
 }
@@ -637,7 +703,14 @@ th { background: var(--workbench-surface-raised); position: sticky; top: 0; z-in
 
 /* 高级设置模态框样式 */
 .advanced-modal {
-  width: 400px;
+  width: 100%;
+  small {
+    color: var(--workbench-text-secondary);
+    line-height: 1.5;
+  }
+  small[role='alert'] {
+    color: var(--workbench-danger);
+  }
   h3 { margin-top: 0; border-bottom: 1px solid var(--workbench-border-subtle); padding-bottom: 10px; margin-bottom: 20px; }
   .adv-row {
     margin-bottom: 15px;
@@ -649,8 +722,14 @@ th { background: var(--workbench-surface-raised); position: sticky; top: 0; z-in
       background: var(--workbench-input); border: 1px solid var(--workbench-border); color: var(--workbench-text); padding: 8px; border-radius: 4px; width: 100%;
     }
     &.toggle-row {
-      flex-direction: column;
-      label { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--workbench-text); font-weight: bold; }
+      label:not([for]) {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+        color: var(--workbench-text);
+        font-weight: bold;
+      }
       input[type=checkbox] { width: 18px; height: 18px; }
     }
   }

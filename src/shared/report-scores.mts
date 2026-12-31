@@ -1,4 +1,5 @@
 import type { CompetitionGroupConfig } from './contracts/competition.mts'
+import type { ReportScoringOptions } from './contracts/export.mts'
 import type { ReportResult, ScoreRow } from './ipc-contract'
 
 function scoreRows(group: CompetitionGroupConfig, scores: ReportResult['scores']) {
@@ -45,11 +46,27 @@ export function finalScaledScore(scaledScores: number[], penalty: number): numbe
   return scaledScores.reduce((sum, score) => sum + score, 0) / scaledScores.length - penalty
 }
 
+// Give each judge equal weight, regardless of how many clicks they recorded.
+function completionScore(
+  scores: Array<{ plus: number; minus: number } | null>,
+  ratio: number
+): number {
+  let rateSum = 0
+  let count = 0
+  for (const score of scores) {
+    if (!score) continue
+    const clicks = score.plus + score.minus
+    if (clicks === 0) continue
+    rateSum += score.plus / clicks
+    count++
+  }
+  return count ? (rateSum / count) * ratio : 0
+}
+
 export function scaledReportRows(
   group: CompetitionGroupConfig,
   scores: ReportResult['scores'],
-  scaleRatio: number,
-  includePenalty: boolean
+  { scaleRatio, includePenalty, completionRatio }: ReportScoringOptions
 ) {
   const rows = scoreRows(group, scores)
   const maxima = Array<number>(group.refCount).fill(0)
@@ -67,7 +84,10 @@ export function scaledReportRows(
         scaleJudgeScore(score?.total ?? 0, maxima[index], scaleRatio)
       )
       const penalty = standardPenalty(scores, dual)
-      return { player, scaledScores, penalty, finalScore: finalScaledScore(scaledScores, penalty) }
+      const completion =
+        completionRatio === undefined ? 0 : completionScore(scores, completionRatio)
+      const finalScore = finalScaledScore(scaledScores, penalty) + completion
+      return { player, scaledScores, completion, penalty, finalScore }
     })
     .sort((a, b) => b.finalScore - a.finalScore)
 }

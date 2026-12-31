@@ -60,6 +60,7 @@ export const useReplayStore = defineStore('replay', {
           groupName,
           view: options.view,
           scaleRatio: options.scaleRatio,
+          completionRatio: options.completionRatio,
           includePenalty: options.includePenalty
         })
       } catch (error) {

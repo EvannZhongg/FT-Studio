@@ -251,24 +251,22 @@ function buildReportCsv(report: ReportResult, request: ReportExportRequest): str
       ])
     }
   } else {
+    const includeCompletion = request.completionRatio !== undefined
     rows.push([
       'Rank',
       'Contestant',
       ...names.map((name) => `${name} (Scaled)`),
+      ...(includeCompletion ? ['Completion'] : []),
       ...(request.includePenalty ? ['Major Penalty'] : []),
       'Final Score'
     ])
-    const ranked = scaledReportRows(
-      group,
-      report.scores,
-      request.scaleRatio,
-      request.includePenalty
-    )
+    const ranked = scaledReportRows(group, report.scores, request)
     ranked.forEach((row, index) => {
       rows.push([
         index + 1,
         row.player,
         ...row.scaledScores.map((score) => score.toFixed(2)),
+        ...(includeCompletion ? [row.completion.toFixed(2)] : []),
         ...(request.includePenalty ? [row.penalty] : []),
         row.finalScore.toFixed(2)
       ])
@@ -401,7 +399,8 @@ function normalizeReportRequest(value: unknown): ReportExportRequest {
     !isRecord(value) ||
     (value.view !== 'RAW' && value.view !== 'SCALED') ||
     typeof value.includePenalty !== 'boolean' ||
-    !isScaleRatio(value.scaleRatio)
+    !isScaleRatio(value.scaleRatio) ||
+    (value.completionRatio !== undefined && !isScaleRatio(value.completionRatio))
   ) {
     throw new ExportServiceError('EXPORT_REQUEST_INVALID')
   }
@@ -411,6 +410,7 @@ function normalizeReportRequest(value: unknown): ReportExportRequest {
     groupName: boundedText(value.groupName, 128),
     view: value.view,
     scaleRatio: value.scaleRatio,
+    completionRatio: value.completionRatio,
     includePenalty: value.includePenalty
   }
 }

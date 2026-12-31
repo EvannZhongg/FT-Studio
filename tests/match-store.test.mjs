@@ -30,6 +30,51 @@ function createStoreServer() {
   })
 }
 
+test('report preferences preserve other projects and change only after a successful save', async (t) => {
+  const vite = await createStoreServer()
+  try {
+    const { useSettingsStore } = await vite.ssrLoadModule(
+      '/src/renderer/src/stores/settingsStore.js'
+    )
+    setActivePinia(createPinia())
+    const store = useSettingsStore()
+    const other = { show_penalty: false }
+    const changes = { enable_completion: true, completion_ratio: 12.5 }
+    const writes = []
+    t.mock.method(console, 'error', () => {})
+    const settings = {
+      get: async () => {
+        throw new Error('SETTINGS_READ_FAILED')
+      },
+      set: async (key, value) => {
+        writes.push(structuredClone(value))
+        return { [key]: value }
+      }
+    }
+    globalThis.window = { ftEngine: { settings } }
+
+    await store.fetchSettings()
+    assert.equal(await store.updateProjectPreferences('A', changes), false)
+    assert.equal(writes.length, 0)
+    settings.get = async () => ({ project_preferences: { A: { show_penalty: true }, B: other } })
+    await store.fetchSettings()
+    assert.equal(await store.updateProjectPreferences('A', changes), true)
+    assert.deepEqual(writes, [{ A: { show_penalty: true, ...changes }, B: other }])
+
+    let visibleDuringSave
+    settings.set = async () => {
+      visibleDuringSave = store.getProjectPreference('A', 'enable_completion')
+      throw new Error('SETTINGS_WRITE_FAILED')
+    }
+    assert.equal(await store.updateProjectPreferences('A', { enable_completion: false }), false)
+    assert.equal(visibleDuringSave, true)
+    assert.equal(store.getProjectPreference('A', 'enable_completion'), true)
+  } finally {
+    delete globalThis.window
+    await vite.close()
+  }
+})
+
 test('automatically retries an empty initial device scan', async () => {
   const vite = await createStoreServer()
   try {

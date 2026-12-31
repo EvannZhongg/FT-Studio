@@ -16,13 +16,17 @@ export interface DetailExportRequest {
   srtMode: ExportSrtMode
 }
 
-export interface ReportExportRequest {
+export interface ReportScoringOptions {
+  scaleRatio: number
+  includePenalty: boolean
+  completionRatio?: number
+}
+
+export interface ReportExportRequest extends ReportScoringOptions {
   sourceKey: string
   stageId?: string
   groupName: string
   view: ReportExportView
-  scaleRatio: number
-  includePenalty: boolean
 }
 
 export type ExportErrorCode =
